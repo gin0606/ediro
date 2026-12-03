@@ -6,6 +6,7 @@ public enum MarkdownTokenKind: Hashable, Sendable {
     case heading(level: Int)
     case strong
     case emphasis
+    case strikethrough
     case inlineCode
     case codeBlock
     case link
@@ -20,7 +21,7 @@ public enum MarkdownTokenKind: Hashable, Sendable {
 
     /// Every kind, headings of each level included.
     public static let allCases: [MarkdownTokenKind] =
-        (1...6).map { .heading(level: $0) } + [.strong, .emphasis, .inlineCode, .codeBlock, .link, .listMarker, .taskMarker,
+        (1...6).map { .heading(level: $0) } + [.strong, .emphasis, .strikethrough, .inlineCode, .codeBlock, .link, .listMarker, .taskMarker,
                                                .blockquote, .thematicBreak, .url]
 
     /// The kind string of a `HighlightToken` or `LineToken`.
@@ -29,6 +30,7 @@ public enum MarkdownTokenKind: Hashable, Sendable {
         case .heading: "heading"
         case .strong: "strong"
         case .emphasis: "emphasis"
+        case .strikethrough: "strikethrough"
         case .inlineCode: "inlineCode"
         case .codeBlock: "codeBlock"
         case .link: "link"
@@ -52,6 +54,7 @@ public enum MarkdownTokenKind: Hashable, Sendable {
             self = .heading(level: level); return
         case "strong": self = .strong
         case "emphasis": self = .emphasis
+        case "strikethrough": self = .strikethrough
         case "inlineCode": self = .inlineCode
         case "codeBlock": self = .codeBlock
         case "link": self = .link
@@ -114,11 +117,24 @@ public enum MarkdownTokenKind: Hashable, Sendable {
 /// 4. A link `[label](destination "title")`: the label may contain balanced brackets but no
 ///    link; the destination either has no spaces or controls and only balanced parentheses
 ///    or is enclosed in `<…>`; the title is optional.
-/// 5. Strong `**text**` and emphasis `*text*`, whose text neither starts nor ends with
-///    whitespace and holds no asterisk other than those the constructs above keep literal
-///    or enclose, and whose markers are not part of a longer run of asterisks. They do not
-///    look at the characters around their markers, so markers between Japanese characters
-///    count. A pair never spans the boundary of inline code, an autolink or a link.
+/// 5. Strong `**text**` or `__text__`, emphasis `*text*` or `_text_` and strikethrough
+///    `~~text~~`, whose text neither starts nor ends with whitespace and whose markers are
+///    not part of a longer run of their character. A marker pairs with the nearest run of its
+///    character before it that may still open, so `**a *b* c**` has only the emphasis. A
+///    single `~` is text, and `~~` before whitespace opens none, so `~~a ~~ b~~` is one
+///    strikethrough. `*` and `~` do not look at the letters around their markers, so
+///    markers between Japanese characters count, but `_` is no opening marker right after
+///    a Unicode letter or number, with any marks after it, nor a closing one right before a
+///    letter, mark or number, as in `snake_case` or `日本語_強調_日本語`.
+///    Underscores inside a URL of the text outside the constructs above, link labels
+///    included, are no markers, except those among the `?`, `!`, `.`, `,`, `:`, `*`, `_`,
+///    `~`, `'`, `"` and `)` closing no `(` ending the URL, which GitHub leaves out of an
+///    autolink; they may close a construct around the URL but open none. Neither are those
+///    of a link the detector finds at a scheme that is no URL, as one too long for it to
+///    see whole or one starting before the scheme. Once a pair is made, the runs of other
+///    characters between its markers no longer open, so `**a ~~b** c~~` has only the
+///    strong, as in CommonMark. A pair never spans the boundary of inline code, an
+///    autolink or a link.
 ///
 /// A `url` token marks an http or https URL that can be opened, wherever it is:
 ///
@@ -126,11 +142,12 @@ public enum MarkdownTokenKind: Hashable, Sendable {
 ///   brackets when enclosed in `<…>`. Never the label.
 /// - The inside of an autolink with such a scheme, unless it is in a link label.
 /// - A URL in plain text: the text of a span outside inline code, autolinks, links (labels
-///   included), the markers of strong and emphasis, and line-start markers, which includes
-///   the text inside strong, emphasis, headings and blockquotes. `NSDataDetector` finds
-///   links in each such span, and only those written starting with `http://` or `https://`
-///   count, so `www.example.com` or an email address does not. A URL never extends beyond
-///   its span, and the detector's result is taken as it is: in
+///   included), the markers of strong, emphasis and strikethrough, and line-start markers,
+///   which includes the text inside strong, emphasis, strikethrough, headings and
+///   blockquotes. `NSDataDetector` finds links in each such span, and only those written
+///   starting with `http://` or `https://` count, so `www.example.com` or an email address
+///   does not. A URL never extends beyond its span, and the detector's result is taken as
+///   it is: in
 ///   `https://en.wikipedia.org/wiki/M*A*S*H` the URL ends at `M`, where the emphasis starts.
 ///
 /// The detector sees a window around each `http` of a span rather than the whole span,
@@ -232,6 +249,9 @@ private let greaterThan: UInt16 = 0x3E
 private let backslash: UInt16 = 0x5C
 private let space: UInt16 = 0x20
 private let tab: UInt16 = 0x09
+/// `?`, `!`, `.`, `,`, `:`, `*`, `_`, `~`, `'` and `"`, which GitHub leaves out of the end of an
+/// autolink.
+private let trailingPunctuation: Set<UInt16> = [0x3F, 0x21, 0x2E, 0x2C, 0x3A, asterisk, underscore, tilde, 0x27, 0x22]
 
 /// Whether a backslash before `unit` escapes it.
 private func isASCIIPunctuation(_ unit: UInt16) -> Bool {
@@ -523,19 +543,24 @@ private struct Scanner {
 
     /// The inline constructs of `span`, which lies within one line. One pass from the left
     /// finds escapes, inline code, autolinks and links, as CommonMark does, and collects the
-    /// asterisks outside them; asterisks then pair within the label of each link and
-    /// within the rest of the span. The text left between all of these holds URLs.
+    /// `*`, `_` and `~` outside them. The rest pair within the label of each link and within
+    /// the rest of the span, but the underscores inside a URL of the text left between those
+    /// constructs, except those ending one. The text left between all of these holds
+    /// URLs.
     mutating func inline(_ span: Range<Int>) {
         let end = span.upperBound
         var ticks: BacktickRuns?
         var destinations: Destinations?
-        /// Asterisks that can be markers.
-        var stars: [Int] = []
-        var links: [(range: Range<Int>, label: Range<Int>)] = []
-        /// The `[` that may still open a link, innermost last.
-        var openers: [Int] = []
-        /// Inline code, autolinks, links and the markers of strong and emphasis. Those in a
-        /// link label lie inside the link.
+        /// The `*`, `_` and `~` that can be markers.
+        var delimiters: [Int] = []
+        /// Each link, its label, and the indices in `constructs` of the inline code and
+        /// autolinks in its label.
+        var links: [(range: Range<Int>, label: Range<Int>, inner: Range<Int>)] = []
+        /// The `[` that may still open a link, innermost last, with the count of
+        /// `constructs` there.
+        var openers: [(index: Int, constructs: Int)] = []
+        /// Inline code, autolinks, links and the markers of strong, emphasis and
+        /// strikethrough. Those in a link label lie inside the link.
         var constructs: [Range<Int>] = []
         /// The insides of autolinks, which hold URLs unless they are in a link label.
         var autolinks: [Range<Int>] = []
@@ -559,16 +584,16 @@ private struct Scanner {
                     constructs.append(index..<autolink)
                     index = autolink
                 } else { index += 1 }
-            case asterisk:
-                stars.append(index)
+            case asterisk, underscore, tilde:
+                delimiters.append(index)
                 index += 1
             case 0x5B:
-                openers.append(index)
+                openers.append((index, constructs.count))
                 index += 1
             case 0x5D:
-                if let opener = openers.popLast(),
+                if let (opener, inner) = openers.popLast(),
                    let tail = linkTailEnd(from: index + 1, before: end, destinations: &destinations) {
-                    links.append((opener..<tail.end, (opener + 1)..<index))
+                    links.append((opener..<tail.end, (opener + 1)..<index, inner..<constructs.count))
                     add(opener..<tail.end, .link)
                     addURL(tail.destination)
                     constructs.append(opener..<tail.end)
@@ -581,32 +606,108 @@ private struct Scanner {
             }
         }
 
-        // Links do not overlap and come in order, as do the asterisks.
+        // Links do not overlap and come in order, as do the delimiters.
         var outside: [Int] = []
         var inside: [Int] = []
         var link = 0
-        for star in stars {
-            while link < links.count, links[link].range.upperBound <= star {
-                pair(inside); inside = []
+        for delimiter in delimiters {
+            while link < links.count, links[link].range.upperBound <= delimiter {
+                pair(inside, inLabel: links[link].label, among: constructs[links[link].inner]); inside = []
                 link += 1
             }
-            if link < links.count, links[link].label.contains(star) { inside.append(star) } else { outside.append(star) }
+            if link < links.count, links[link].label.contains(delimiter) { inside.append(delimiter) } else { outside.append(delimiter) }
         }
-        pair(inside)
-        constructs += pair(outside)
+        if link < links.count { pair(inside, inLabel: links[link].label, among: constructs[links[link].inner]) }
+        // URLs found before the markers pair, by the span of text they were found in.
+        var found: [Range<Int>: [Range<Int>]] = [:]
+        let (kept, closing) = droppingUnderscoresInURLs(outside, in: span, outside: constructs[...], found: &found)
+        constructs += pair(kept, in: span, closingOnly: closing)
 
         link = 0
         for autolink in autolinks {
             while link < links.count, links[link].range.upperBound <= autolink.lowerBound { link += 1 }
             if link == links.count || !links[link].range.contains(autolink.lowerBound) { addURL(autolink) }
         }
+        for text in textSpans(span, between: constructs[...]) {
+            for url in found[text] ?? detector.urls(in: units, text) { add(url, .url) }
+        }
+    }
+
+    /// The nonempty spans of `span` outside `constructs`, in order.
+    private func textSpans(_ span: Range<Int>, between constructs: ArraySlice<Range<Int>>) -> [Range<Int>] {
+        var spans: [Range<Int>] = []
         var text = span.lowerBound
-        for construct in constructs.sorted(by: { $0.lowerBound < $1.lowerBound }) + [end..<end] {
-            if construct.lowerBound > text {
-                for url in detector.urls(in: units, text..<construct.lowerBound) { add(url, .url) }
-            }
+        for construct in constructs.sorted(by: { $0.lowerBound < $1.lowerBound }) + [span.upperBound..<span.upperBound] {
+            if construct.lowerBound > text { spans.append(text..<construct.lowerBound) }
             text = max(text, construct.upperBound)
         }
+        return spans
+    }
+
+    /// `delimiters` without the underscores inside a URL, or another link the detector finds
+    /// at a scheme, of the text of `span` outside `constructs`, and the underscores among the
+    /// trailing punctuation or unmatched `)` ending such a link, which are kept but may only
+    /// close. Keeps the URLs of each span of text holding an underscore in `found`.
+    private func droppingUnderscoresInURLs(_ delimiters: [Int], in span: Range<Int>, outside constructs: ArraySlice<Range<Int>>,
+                                           found: inout [Range<Int>: [Range<Int>]]) -> (kept: [Int], closing: Set<Int>) {
+        let underscores = delimiters.filter { units[$0] == underscore }
+        guard !underscores.isEmpty else { return (delimiters, []) }
+        var dropped = Set<Int>()
+        var closing = Set<Int>()
+        var next = 0
+        for text in textSpans(span, between: constructs) {
+            while next < underscores.count, underscores[next] < text.lowerBound { next += 1 }
+            guard next < underscores.count, underscores[next] < text.upperBound else { continue }
+            let (intact, others) = detector.links(in: units, text)
+            found[text] = intact
+            // Links that are no URL, as one too long to see whole, hold no markers either.
+            let links = (intact + others).sorted { $0.lowerBound < $1.lowerBound }
+            var holders = links
+            // The detector may find no URL right after underscores, as after `__`, which may
+            // open a construct around the URL, so the URL is looked for from such a scheme too,
+            // unless a link found holds the underscores or starts there.
+            var holding = 0
+            var added = text.lowerBound
+            var last = next
+            while last < underscores.count, underscores[last] < text.upperBound {
+                var end = last + 1
+                while end < underscores.count, underscores[end] == underscores[end - 1] + 1 { end += 1 }
+                let run = underscores[last]..<(underscores[end - 1] + 1)
+                last = end
+                let index = run.upperBound
+                guard index > added, httpSchemeLength(units, at: index, before: text.upperBound) != nil else { continue }
+                while holding < links.count, links[holding].upperBound < index { holding += 1 }
+                if holding < links.count, links[holding].lowerBound <= index { continue }
+                guard mayOpen(run, in: span),
+                      let link = detector.link(startingAt: index, in: units, before: text.upperBound) else { continue }
+                holders.append(link)
+                added = link.upperBound
+            }
+            for url in holders {
+                var end = url.upperBound
+                // As GitHub does, a `)` closing no `(` of the URL ends it too.
+                var unclosed = units[url].reduce(0) { $0 + ($1 == 0x29 ? 1 : $1 == 0x28 ? -1 : 0) }
+                while end > url.lowerBound {
+                    if trailingPunctuation.contains(units[end - 1]) {
+                        end -= 1
+                    } else if units[end - 1] == 0x29, unclosed > 0 {
+                        unclosed -= 1
+                        end -= 1
+                    } else { break }
+                }
+                dropped.formUnion((url.lowerBound..<end).filter { units[$0] == underscore })
+                closing.formUnion((end..<url.upperBound).filter { units[$0] == underscore })
+            }
+        }
+        return (dropped.isEmpty ? delimiters : delimiters.filter { !dropped.contains($0) }, closing)
+    }
+
+    /// Pairs the delimiters of a link label, `constructs` being the inline code and autolinks
+    /// in it, but the underscores inside a URL of its text.
+    private mutating func pair(_ delimiters: [Int], inLabel label: Range<Int>, among constructs: ArraySlice<Range<Int>>) {
+        var found: [Range<Int>: [Range<Int>]] = [:]
+        let (kept, closing) = droppingUnderscoresInURLs(delimiters, in: label, outside: constructs, found: &found)
+        pair(kept, in: label, closingOnly: closing)
     }
 
     /// Adds a `url` token for `range` when it holds an http or https URL.
@@ -617,30 +718,94 @@ private struct Scanner {
         }
     }
 
-    /// Pairs each run of asterisks with the next one, when both are `**` or both `*`, the
-    /// text after the opening run does not start with whitespace and the text before the
-    /// closing run does not end with it. `stars` are those of one link label, or those
-    /// outside every link of a span. Returns the runs that became markers.
+    /// The general category of the character within `span` ending right before `index`, and
+    /// where it starts.
+    private func character(before index: Int, in span: Range<Int>) -> (category: Unicode.GeneralCategory, start: Int)? {
+        guard index > span.lowerBound, index <= span.upperBound else { return nil }
+        let start = index - 1 > span.lowerBound && UTF16.isTrailSurrogate(units[index - 1]) && UTF16.isLeadSurrogate(units[index - 2])
+            ? index - 2 : index - 1
+        return scalar(at: start, before: span.upperBound).map { ($0.0.properties.generalCategory, start) }
+    }
+
+    /// Whether a letter or number, with any marks after it, ends right before `index` within
+    /// `span`, which keeps an underscore run starting there from opening.
+    private func followsAlphanumeric(_ index: Int, in span: Range<Int>) -> Bool {
+        var index = index
+        while let character = character(before: index, in: span) {
+            switch character.category {
+            case .nonspacingMark, .spacingMark, .enclosingMark: index = character.start
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+                 .decimalNumber, .letterNumber, .otherNumber: return true
+            default: return false
+            }
+        }
+        return false
+    }
+
+    /// Whether a letter, mark or number starts at `index` within `span`, which keeps an
+    /// underscore run ending there from closing.
+    private func precedesAlphanumeric(_ index: Int, in span: Range<Int>) -> Bool {
+        switch scalar(at: index, before: span.upperBound)?.0.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+             .nonspacingMark, .spacingMark, .enclosingMark, .decimalNumber, .letterNumber, .otherNumber: return true
+        default: return false
+        }
+    }
+
+    /// Pairs the runs of `*`, `_` and `~` of `delimiters`, which lie in `span`, those of one
+    /// link label or those outside every link of a span, by the rules of the type's
+    /// documentation, and returns the runs that became markers. A run starting at one of
+    /// `closingOnly` opens none.
+    ///
+    /// Each character keeps the last run that may open. A run that does not close it takes
+    /// its place if it may open, and else leaves it. Making a pair
+    /// clears the runs of other characters kept inside it, so tokens do not cross.
     @discardableResult
-    private mutating func pair(_ stars: [Int]) -> [Range<Int>] {
+    private mutating func pair(_ delimiters: [Int], in span: Range<Int>, closingOnly: Set<Int> = []) -> [Range<Int>] {
         var runs: [Range<Int>] = []
-        for star in stars {
-            if let last = runs.last, last.upperBound == star {
-                runs[runs.count - 1] = last.lowerBound..<(star + 1)
-            } else { runs.append(star..<(star + 1)) }
+        for delimiter in delimiters {
+            if let last = runs.last, last.upperBound == delimiter, units[last.lowerBound] == units[delimiter] {
+                runs[runs.count - 1] = last.lowerBound..<(delimiter + 1)
+            } else { runs.append(delimiter..<(delimiter + 1)) }
         }
         var markers: [Range<Int>] = []
-        var run = 0
-        while run + 1 < runs.count {
-            let open = runs[run], close = runs[run + 1]
-            if open.count == close.count, open.count <= 2,
-               !isWhitespace(units[open.upperBound]), !isWhitespace(units[close.lowerBound - 1]) {
-                add(open.lowerBound..<close.upperBound, open.count == 2 ? .strong : .emphasis)
-                markers += [open, close]
-                run += 2
-            } else { run += 1 }
+        /// The run that may open for `*`, `_` and `~`, in that order.
+        var opening: [Range<Int>?] = [nil, nil, nil]
+        // A single `~` or a longer run is text.
+        for run in runs where units[run.lowerBound] != tilde || run.count == 2 {
+            let mark = units[run.lowerBound]
+            let kind = mark == asterisk ? 0 : mark == underscore ? 1 : 2
+            if let open = opening[kind], closes(open, with: run, in: span) {
+                add(open.lowerBound..<run.upperBound,
+                    mark == tilde ? .strikethrough : open.count == 2 ? .strong : .emphasis)
+                markers += [open, run]
+                opening[kind] = nil
+                for other in opening.indices where (opening[other]?.lowerBound ?? 0) > open.lowerBound {
+                    opening[other] = nil
+                }
+            } else if !closingOnly.contains(run.lowerBound), mayOpen(run, in: span) {
+                opening[kind] = run
+            }
         }
         return markers
+    }
+
+    /// Whether `run` may open a pair: any run of `*`, a run of `~` before text other than
+    /// whitespace, and an underscore run that also is one or two long and follows no letter
+    /// or number.
+    private func mayOpen(_ run: Range<Int>, in span: Range<Int>) -> Bool {
+        if units[run.lowerBound] == asterisk { return true }
+        return (units[run.lowerBound] == tilde || run.count <= 2 && !followsAlphanumeric(run.lowerBound, in: span))
+            && run.upperBound < span.upperBound && !isWhitespace(units[run.upperBound])
+    }
+
+    /// Whether `run` closes the pair `open`, a run of the same character, opens: both are
+    /// one or two long and as long as each other, the text between neither starts nor ends
+    /// with whitespace, and an underscore run precedes no letter or number.
+    private func closes(_ open: Range<Int>, with run: Range<Int>, in span: Range<Int>) -> Bool {
+        open.count == run.count && open.count <= 2
+            && !isWhitespace(units[open.upperBound]) && !isWhitespace(units[run.lowerBound - 1])
+            && (units[run.lowerBound] != underscore || !precedesAlphanumeric(run.upperBound, in: span))
     }
 
     /// The end of a link's `(destination "title")` starting at `start`, and the

@@ -236,6 +236,56 @@ extension AppKitTests {
       #expect(emphasis.font == resolver.resolve(for: SyntaxStyle(italic: true)).font)
     }
 
+    @Test func 下線の強調はアスタリスクの強調と同じ見た目になる() {
+      for (underscores, asterisks) in [
+        ("本文と __太字__ と「_斜体_」。", "本文と **太字** と「*斜体*」。"),
+        ("# 見出し __太字__ _斜体_", "# 見出し **太字** *斜体*"),
+        ("> 引用、__太字__、_斜体_", "> 引用、**太字**、*斜体*"),
+        ("[__a__ _b_](c)", "[**a** *b*](c)"),
+      ] {
+        let actual = highlighted(underscores)
+        let expected = highlighted(asterisks)
+        for location in 0..<expected.length {
+          #expect(
+            NSDictionary(dictionary: actual.attributes(at: location, effectiveRange: nil))
+              .isEqual(to: expected.attributes(at: location, effectiveRange: nil)),
+            "\(underscores) \(location)")
+        }
+      }
+    }
+
+    /// 取り消し線の範囲だけに取り消し線を付け、ほかの属性は外側と同じにする。和文の位置のフォントは
+    /// NSTextStorage が代替フォントに置き換えるので、欧文で比べる。
+    @Test func 取り消し線は外側の見た目に線だけを足す() throws {
+      for (text, outer) in [
+        ("text ~~gone~~", "text"), ("# head ~~gone~~", "# "), ("> quote ~~gone~~", "> "),
+        ("**bold ~~gone~~**", "**"), ("*italic ~~gone~~*", "*"), ("[link ~~gone~~](c)", "[link"),
+      ] {
+        let storage = highlighted(text)
+        let range = (text as NSString).range(of: "~~gone~~")
+        var effective = NSRange()
+        let attributes = storage.attributes(
+          at: range.location, longestEffectiveRange: &effective, in: range)
+        #expect(effective == range, "\(text)")
+        var expected = storage.attributes(
+          at: (text as NSString).range(of: outer).location, effectiveRange: nil)
+        #expect(expected[.strikethroughStyle] == nil, "\(text)")
+        expected[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        #expect(NSDictionary(dictionary: attributes).isEqual(to: expected), "\(text)")
+        #expect(strikethroughRanges(storage) == [range], "\(text)")
+      }
+      // 中の記法は取り消し線を引き継ぐ。
+      let text = "~~a `b` **c** https://example.com/d~~"
+      let storage = highlighted(text)
+      #expect(strikethroughRanges(storage) == [NSRange(location: 0, length: storage.length)])
+      let code = try styled(text, at: "`b`")
+      #expect(code.color == SyntaxPalette(theme: .fallback).style(for: .inlineCode).color?.nsColor)
+      #expect(underlinedRanges(storage) == [(text as NSString).range(of: "https://example.com/d")])
+      for text in ["10~20 と 30~40", "~a~", "`~~a~~`"] {
+        #expect(strikethroughRanges(highlighted(text)).isEmpty, "\(text)")
+      }
+    }
+
     @Test func 隣り合う記法は互いの見た目を引き継がない() throws {
       let text = "**a**`c`"
       let code = try styled(text, at: "`c`")

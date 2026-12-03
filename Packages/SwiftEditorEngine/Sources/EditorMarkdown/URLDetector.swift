@@ -110,22 +110,40 @@ final class URLDetector: @unchecked Sendable {
     }
 
     /// The URLs in `span` of `units`, a span of plain text within one line, in order.
-    func urls(in units: [UInt16], _ span: Range<Int>) -> [Range<Int>] {
+    func urls(in units: [UInt16], _ span: Range<Int>) -> [Range<Int>] { links(in: units, span).urls }
+
+    /// The URLs in `span` of `units`, a span of plain text within one line, and the links
+    /// covering a scheme there that are no URL, each with what it covers, both in order.
+    func links(in units: [UInt16], _ span: Range<Int>) -> (urls: [Range<Int>], others: [Range<Int>]) {
         var urls: [Range<Int>] = []
+        var others: [Range<Int>] = []
         // The end of the links found so far that cover their scheme.
         var covered = span.lowerBound
         for index in span {
             guard let scheme = httpSchemeLength(units, at: index, before: span.upperBound) else { continue }
             let (found, cut) = link(at: index, scheme: scheme, in: units, span)
             guard let found, found.lowerBound <= index, index >= covered else { continue }
-            // A link its window may still cut is no URL, and also covers the printable ASCII a
-            // URL may hold right after it.
-            if found.lowerBound == index, !cut { urls.append(found) }
-            covered = cut
-                ? units[found.upperBound..<span.upperBound].firstIndex { !mayContinueURL($0) } ?? span.upperBound
-                : found.upperBound
+            // A link its window may still cut is no URL.
+            covered = self.covered(by: found, cut: cut, in: units, span)
+            if found.lowerBound == index, !cut { urls.append(found) } else { others.append(found.lowerBound..<covered) }
         }
-        return urls
+        return (urls, others)
+    }
+
+    /// The link `links(in:_:)` finds first in `start..<end` of `units` when it starts at
+    /// `start`, a URL or not, with what it covers, seeing only the window around the scheme
+    /// there.
+    func link(startingAt start: Int, in units: [UInt16], before end: Int) -> Range<Int>? {
+        guard let scheme = httpSchemeLength(units, at: start, before: end) else { return nil }
+        let (found, cut) = link(at: start, scheme: scheme, in: units, start..<end)
+        guard let found, found.lowerBound == start else { return nil }
+        return start..<covered(by: found, cut: cut, in: units, start..<end)
+    }
+
+    /// The end of what `link`, found in `span`, covers: a link its window may still cut also
+    /// covers the printable ASCII a URL may hold right after it.
+    private func covered(by link: Range<Int>, cut: Bool, in units: [UInt16], _ span: Range<Int>) -> Int {
+        cut ? units[link.upperBound..<span.upperBound].firstIndex { !mayContinueURL($0) } ?? span.upperBound : link.upperBound
     }
 
     /// The link the detector finds at the scheme starting at `start`, `scheme` units long, in

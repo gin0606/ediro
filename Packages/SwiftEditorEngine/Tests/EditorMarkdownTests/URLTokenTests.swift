@@ -44,8 +44,109 @@ import Foundation
         #expect(try urls("https://example.com/a<ab:c>") == ["https://example.com/a"])
     }
 
+    /// Underscores inside a URL are no markers, but those ending it may close one around it,
+    /// which leaves them out of the URL.
+    @Test func underscoresInURLsAreNoMarkers() throws {
+        for url in ["https://docs.python.org/3/library/__future__.html",
+                    "https://docs.python.org/3/reference/datamodel.html#object.__init__",
+                    "https://example.com/a_b_c_d"] {
+            #expect(try tokens(url) == [FlatToken(kind: .url, range: 0..<(url as NSString).length)], "\(url)")
+            let text = "見て \(url) と _強調_"
+            #expect(try tokens(text) == [FlatToken(kind: .url, range: 3..<(3 + (url as NSString).length)),
+                                         FlatToken(kind: .emphasis, range: ((text as NSString).length - 4)..<(text as NSString).length)],
+                    "\(url)")
+        }
+        #expect(try tokens("_see https://example.com/u_") == [FlatToken(kind: .emphasis, range: 0..<27), FlatToken(kind: .url, range: 5..<26)])
+        // Right after the markers around it. The detector finds no URL after `__`, so there it
+        // is looked for from the scheme.
+        for (marker, kind) in [("__", MarkdownTokenKind.strong), ("_", .emphasis)] {
+            for url in ["https://docs.python.org/3/library/__future__.html", "https://example.com/_static/a_.css"] {
+                let text = "見て \(marker)\(url)\(marker) と"
+                #expect(try tokens(text) == [token(kind, marker + url + marker, in: text), token(.url, url, in: text)], "\(text)")
+            }
+        }
+        // In a link label too, which has no url token.
+        let label = "[https://docs.python.org/3/library/__future__.html _a_](https://example.com/)"
+        #expect(try tokens(label) == [FlatToken(kind: .link, range: 0..<(label as NSString).length), token(.emphasis, "_a_", in: label),
+                                      token(.url, "https://example.com/", in: label)])
+        // Inline code in a label ends the text the URL is found in.
+        let code = "[https://a.example/`x`_y_ z](d)"
+        #expect(try tokens(code) == [FlatToken(kind: .link, range: 0..<31), token(.inlineCode, "`x`", in: code), token(.emphasis, "_y_", in: code)])
+        #expect(try tokens("_https://example.com/a_b_") == [FlatToken(kind: .emphasis, range: 0..<25), FlatToken(kind: .url, range: 1..<24)])
+        for end in ["?", ":", "?:", "'", "\""] {
+            let text = "_https://example.com/u_\(end) x"
+            #expect(try tokens(text) == [token(.emphasis, "_https://example.com/u_", in: text), token(.url, "https://example.com/u", in: text)],
+                    "\(end)")
+        }
+        // A backslash the detector keeps at the end of the URL, even one escaping the
+        // punctuation after it, stays in it and ends its trailing punctuation, as on GitHub.
+        for (text, url) in [("_see https://example.com/u_\\ x", "https://example.com/u_\\"),
+                            ("_see https://example.com/u_\\. x", "https://example.com/u_\\"),
+                            ("_see https://example.com/u_\\? x", "https://example.com/u_\\?"),
+                            ("_see https://example.com/u_\\\\. x", "https://example.com/u_\\\\")] {
+            #expect(try tokens(text) == [token(.url, url, in: text)], "\(text)")
+        }
+        // A `)` closing no `(` of the URL may come between.
+        for parenthesized in ["(_https://example.com/a(b)_)", "((_https://example.com/a(b)_))", "**(_https://example.com/a(b)_)**"] {
+            let expected = (parenthesized.hasPrefix("**") ? [FlatToken(kind: .strong, range: 0..<(parenthesized as NSString).length)] : [])
+                + [token(.emphasis, "_https://example.com/a(b)_", in: parenthesized), token(.url, "https://example.com/a(b)", in: parenthesized)]
+            #expect(try tokens(parenthesized) == expected, "\(parenthesized)")
+        }
+        // A `)` closing a `(` of the URL is part of it.
+        let balanced = "_see https://example.com/a_(b_) x"
+        #expect(try tokens(balanced) == [token(.url, "https://example.com/a_(b_)", in: balanced)])
+        // An escaped underscore is no part of the run before the scheme.
+        let escaped = "\\___https://docs.python.org/3/library/__future__.html__"
+        #expect(try tokens(escaped) == [FlatToken(kind: .strong, range: 2..<(escaped as NSString).length),
+                                        FlatToken(kind: .url, range: 4..<((escaped as NSString).length - 2))])
+        // Only underscores that can open look for a URL after them.
+        for joined in ["x_https://example.com/_y_ z", "x__https://example.com/_y_ z", "___https://example.com/_y_ z"] {
+            #expect(try tokens(joined) == [token(.emphasis, "_y_", in: joined)], "\(joined)")
+        }
+        // Among the other markers ending the URL.
+        #expect(try tokens("~~__https://example.com/a__~~") == [FlatToken(kind: .strikethrough, range: 0..<29), FlatToken(kind: .strong, range: 2..<27),
+                                                                FlatToken(kind: .url, range: 4..<25)])
+        #expect(try tokens("**_see https://example.com/u_**") == [FlatToken(kind: .strong, range: 0..<31), FlatToken(kind: .emphasis, range: 2..<29),
+                                                                  FlatToken(kind: .url, range: 7..<28)])
+        // An underscore before a scheme inside a URL is part of it.
+        let next = "https://example.com/?next=_https://example.org/a_"
+        #expect(try tokens(next) == [FlatToken(kind: .url, range: 0..<(next as NSString).length)])
+        // A link too long for the detector's windows to see whole is no URL, as anywhere, but
+        // its underscores are no markers either, so no part of it becomes a URL.
+        let long = String(repeating: "abcd/", count: 500) + " y"
+        // Past the largest window too.
+        let beyond = "https://example.com/" + String(repeating: "a", count: 2100) + "/_b_ y"
+        for text in ["x _https://example.com/a/_b_/" + long, "x __https://example.com/a/_b_/" + long, "https://example.com/__init__/" + long,
+                     "x __" + beyond, "x " + beyond] {
+            #expect(try tokens(text) == [], "\(text.prefix(40))")
+        }
+        // Nor do the underscores of a link the detector finds starting before the scheme.
+        for text in ["example.com/**https://example.com/_a_**", "ftp://x**https://example.com/_a_**"] {
+            #expect(try tokens(text) == [token(.strong, "**https://example.com/_a_**", in: text), token(.url, "https://example.com/_a_", in: text)],
+                    "\(text)")
+        }
+        // Underscores ending a URL open nothing.
+        let ending = "https://example.com/path/_. See also name_"
+        #expect(try tokens(ending) == [token(.url, "https://example.com/path/_", in: ending)])
+        let endingInLabel = "[\(ending)](https://example.com)"
+        let length = (endingInLabel as NSString).length
+        #expect(try tokens(endingInLabel) == [FlatToken(kind: .link, range: 0..<length), FlatToken(kind: .url, range: (length - 20)..<(length - 1))])
+        // Ending underscores that close nothing stay in the URL.
+        #expect(try urls("see https://example.com/u__ と") == ["https://example.com/u__"])
+        // Inside a strong or strikethrough, the URL is the text between the markers.
+        #expect(try tokens("__https://example.com/u__") == [FlatToken(kind: .strong, range: 0..<25), FlatToken(kind: .url, range: 2..<23)])
+        #expect(try tokens("~~https://example.com/u~~") == [FlatToken(kind: .strikethrough, range: 0..<25), FlatToken(kind: .url, range: 2..<23)])
+        // Unlike underscores, asterisks and tildes in a URL may be markers.
+        #expect(try urls("https://en.wikipedia.org/wiki/M_A*S*H") == ["https://en.wikipedia.org/wiki/M_A"])
+        #expect(try urls("https://example.com/a~~b~~") == ["https://example.com/a"])
+        // In a link destination or an autolink, underscores are literal anyway.
+        #expect(try tokens("_[a](https://example.com/b_)_") == [FlatToken(kind: .emphasis, range: 0..<29), FlatToken(kind: .link, range: 1..<28),
+                                                              FlatToken(kind: .url, range: 5..<27)])
+        #expect(try tokens("<https://example.com/_b_>") == [FlatToken(kind: .url, range: 1..<24)])
+    }
+
     @Test func theCharactersBeforeTheSchemeCount() throws {
-        #expect(try urls("__https://example.com/u__") == [])
+        #expect(try urls("__https://example.com/u") == [])
         #expect(try urls("xhttps://example.com") == [])
         #expect(try urls("1https://example.com") == [])
         #expect(try urls("あ1https://example.com") == ["https://example.com"])

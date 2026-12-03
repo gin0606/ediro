@@ -41,8 +41,18 @@ func waitUntil(_ condition: () -> Bool, timeout: Duration = .milliseconds(500)) 
 
 /// 下線が付いている範囲。隣り合う範囲は一つにまとめる。
 func underlinedRanges(_ storage: NSAttributedString) -> [NSRange] {
+  linedRanges(storage, .underlineStyle)
+}
+
+/// 取り消し線が付いている範囲。隣り合う範囲は一つにまとめる。
+func strikethroughRanges(_ storage: NSAttributedString) -> [NSRange] {
+  linedRanges(storage, .strikethroughStyle)
+}
+
+/// 線の種類の属性 `key` が付いている範囲。隣り合う範囲は一つにまとめる。
+private func linedRanges(_ storage: NSAttributedString, _ key: NSAttributedString.Key) -> [NSRange] {
   var ranges: [NSRange] = []
-  storage.enumerateAttribute(.underlineStyle, in: NSRange(location: 0, length: storage.length)) {
+  storage.enumerateAttribute(key, in: NSRange(location: 0, length: storage.length)) {
     value, range, _ in
     guard let style = value as? Int, style != 0 else { return }
     if let last = ranges.last, NSMaxRange(last) == range.location {

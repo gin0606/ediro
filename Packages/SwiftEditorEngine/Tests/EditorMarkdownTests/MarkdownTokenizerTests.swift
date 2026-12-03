@@ -29,6 +29,11 @@ func merge(_ tokens: [FlatToken]) -> [FlatToken] {
     return result
 }
 @MainActor func kinds(_ text: String) throws -> [MarkdownTokenKind] { try merged(text).map(\.kind) }
+/// The token of `kind` covering the first occurrence of `substring` in `text`.
+func token(_ kind: MarkdownTokenKind, _ substring: String, in text: String) -> FlatToken {
+    let range = (text as NSString).range(of: substring)
+    return FlatToken(kind: kind, range: range.location..<(range.location + range.length))
+}
 
 @Suite @MainActor struct MarkdownTokenizerTests {
     @Test func headingsCarryTheirLevel() throws {
@@ -63,6 +68,11 @@ func merge(_ tokens: [FlatToken]) -> [FlatToken] {
 
     @Test func markersNeedTextNextToThemAndARunOfTheirLength() throws {
         for text in ["x ** a**", "x **a **", "x * a*", "x *a *", "x ***a***", "x **a*", "x *a**", "x ****"] {
+            #expect(try tokens(text) == [], "\(text)")
+        }
+        // A run of `*` before whitespace still takes the place of the one opening before it,
+        // unlike `~~`.
+        for text in ["*a * b*", "**a ** b**"] {
             #expect(try tokens(text) == [], "\(text)")
         }
     }
@@ -307,16 +317,12 @@ func merge(_ tokens: [FlatToken]) -> [FlatToken] {
         #expect(MarkdownTokenKind(kind: "taskMarker", modifiers: []) == .taskMarker)
         #expect(MarkdownTokenKind(kind: "thematicBreak", modifiers: []) == .thematicBreak)
         #expect(MarkdownTokenKind(kind: "thematicBreak", modifiers: ["level1"]) == nil)
+        #expect(MarkdownTokenKind(kind: "strikethrough", modifiers: []) == .strikethrough)
+        #expect(MarkdownTokenKind(kind: "strikethrough", modifiers: ["level1"]) == nil)
         #expect(MarkdownTokenKind(kind: "keyword", modifiers: []) == nil)
     }
 
     // Inline constructs nest, follow CommonMark's precedence and stay within one line.
-
-    /// The token of `kind` covering the first occurrence of `substring` in `text`.
-    private func token(_ kind: MarkdownTokenKind, _ substring: String, in text: String) -> FlatToken {
-        let range = (text as NSString).range(of: substring)
-        return FlatToken(kind: kind, range: range.location..<(range.location + range.length))
-    }
 
     @Test func headingsAndBlockquotesHoldInlineConstructs() throws {
         let heading = "# 見出しの**太字**と`code`と[リンク](https://example.com)"
@@ -407,6 +413,102 @@ func merge(_ tokens: [FlatToken]) -> [FlatToken] {
         #expect(try tokens(quote).dropFirst() == [token(.strong, "**太字**", in: quote)])
     }
 
+    /// An underscore run is no marker with a letter or number right before an opening run or
+    /// right after a closing one, as in `snake_case`, Japanese included.
+    @Test func underscoresPairUnlessALetterOrNumberIsOutside() throws {
+        #expect(try tokens("_a_ と __b__") == [FlatToken(kind: .emphasis, range: 0..<3), FlatToken(kind: .strong, range: 6..<11)])
+        let cases: [(text: String, expected: [(MarkdownTokenKind, String)])] = [
+            ("「_強調_」", [(.emphasis, "_強調_")]),
+            ("文。_強調_ と", [(.emphasis, "_強調_")]),
+            ("（__太字__）を", [(.strong, "__太字__")]),
+            ("😀_a_😀", [(.emphasis, "_a_")]),
+            // A mark after a symbol, as in an emoji presentation sequence, makes no letter.
+            ("❤\u{FE0F}_love_ と", [(.emphasis, "_love_")]),
+            // A run with letters on both sides neither opens nor closes, so the pair around it
+            // stays.
+            ("_see snake_case here_", [(.emphasis, "_see snake_case here_")]),
+            ("_a_b_", [(.emphasis, "_a_b_")]),
+            ("_a _b_", [(.emphasis, "_b_")]),
+            ("_a _ b_", [(.emphasis, "_a _ b_")]),
+            // Nor does a longer run.
+            ("_a ___b_", [(.emphasis, "_a ___b_")]),
+        ]
+        for (text, expected) in cases {
+            #expect(try tokens(text) == expected.map { token($0.0, $0.1, in: text) }, "\(text)")
+        }
+        for text in ["snake_case_name", "日本語_強調_日本語", "日本語__太字__日本語", "a_b_ c", "_a_b", "1_000_000", "𠮷_a_", "_a_𠮷",
+                     "x _ a_", "x _a _", "x ___a___", "x __a_", "x _a__", "\\_a_", "_\u{3000}a_",
+                     // A letter followed by marks, as in decomposed text or a variation sequence.
+                     "cafe\u{301}_au_.", "テ\u{3099}_強調_。", "辻\u{E0100}_a_.", "कमा_a_ ", "1\u{20E3}_a_ ",
+                     "_a_\u{301}"] {
+            #expect(try tokens(text) == [], "\(text)")
+        }
+    }
+
+    /// Only a pair of `~~` is a strikethrough, whatever is around it.
+    @Test func doubleTildesAreStrikethroughs() throws {
+        #expect(try tokens("~~a~~") == [FlatToken(kind: .strikethrough, range: 0..<5)])
+        let text = "日本語~~取消~~日本語"
+        #expect(try tokens(text) == [token(.strikethrough, "~~取消~~", in: text)])
+        // A single `~` is text, even inside a strikethrough.
+        #expect(try tokens("~~10~20~~") == [FlatToken(kind: .strikethrough, range: 0..<9)])
+        // Nor does a longer run, which leaves the opening `~~` as it is.
+        #expect(try tokens("~~a ~~~ b~~") == [FlatToken(kind: .strikethrough, range: 0..<11)])
+        // Nor does one before whitespace, which closes nothing either.
+        #expect(try tokens("~~a ~~ b~~") == [FlatToken(kind: .strikethrough, range: 0..<10)])
+        for text in ["10~20 と 30~40", "~a~", "x ~~~a~~~", "x ~~ a~~", "x ~~a ~~", "~~a~", "\\~~a~~", "~~a\\~~"] {
+            #expect(try tokens(text) == [], "\(text)")
+        }
+    }
+
+    @Test func underscoresAndTildesFollowThePrecedenceOfOtherConstructs() throws {
+        // Within a link label, and around a link.
+        #expect(try tokens("[_a_ ~~b~~](c)") == [FlatToken(kind: .link, range: 0..<14), FlatToken(kind: .emphasis, range: 1..<4),
+                                                 FlatToken(kind: .strikethrough, range: 5..<10)])
+        #expect(try tokens("__[a](b)__") == [FlatToken(kind: .strong, range: 0..<10), FlatToken(kind: .link, range: 2..<8)])
+        #expect(try tokens("~~a [b~~ c](d)") == [FlatToken(kind: .link, range: 4..<14)])
+        #expect(try tokens("[_a](b) [c_](d)") == [FlatToken(kind: .link, range: 0..<7), FlatToken(kind: .link, range: 8..<15)])
+        // Inline code and autolinks keep their insides literal.
+        #expect(try tokens("`_a_ ~~b~~`") == [FlatToken(kind: .inlineCode, range: 0..<11)])
+        #expect(try tokens("~~a `~~` b~~") == [FlatToken(kind: .strikethrough, range: 0..<12), FlatToken(kind: .inlineCode, range: 4..<8)])
+        #expect(try tokens("_a `_` b_") == [FlatToken(kind: .emphasis, range: 0..<9), FlatToken(kind: .inlineCode, range: 3..<6)])
+        #expect(try tokens("<ab:_c_~~d~~>") == [])
+        #expect(try tokens("_<ab:c>_") == [FlatToken(kind: .emphasis, range: 0..<8)])
+        // In headings, blockquotes and list items.
+        #expect(try tokens("# _a_ ~~b~~") == [FlatToken(kind: .heading(level: 1), range: 0..<11), FlatToken(kind: .emphasis, range: 2..<5),
+                                              FlatToken(kind: .strikethrough, range: 6..<11)])
+        #expect(try tokens("> __a__") == [FlatToken(kind: .blockquote, range: 0..<7), FlatToken(kind: .strong, range: 2..<7)])
+        #expect(try tokens("> # ~~h~~") == [FlatToken(kind: .blockquote, range: 0..<9), FlatToken(kind: .heading(level: 1), range: 2..<9),
+                                            FlatToken(kind: .strikethrough, range: 4..<9)])
+        #expect(try tokens("> - [x] ~~done~~") == [
+            FlatToken(kind: .blockquote, range: 0..<16), FlatToken(kind: .listMarker, range: 2..<4),
+            FlatToken(kind: .taskMarker, range: 4..<7), FlatToken(kind: .strikethrough, range: 8..<16)])
+        #expect(try tokens("- [ ] _a_") == [FlatToken(kind: .listMarker, range: 0..<2), FlatToken(kind: .taskMarker, range: 2..<5),
+                                            FlatToken(kind: .emphasis, range: 6..<9)])
+        // Right after a marker, an underscore run opens.
+        #expect(try tokens(">_a_") == [FlatToken(kind: .blockquote, range: 0..<4), FlatToken(kind: .emphasis, range: 1..<4)])
+        // A heading's or a list item's closing underscores at the line's end close.
+        #expect(try kinds("## __a__\n- _b_") == [.heading(level: 2), .strong, .listMarker, .emphasis])
+    }
+
+    /// Markers of different characters nest, and once a pair is made, the runs of other
+    /// characters between its markers are text, so tokens never cross.
+    @Test func markersOfDifferentCharactersDoNotCross() throws {
+        #expect(try tokens("**a ~~b** c~~") == [FlatToken(kind: .strong, range: 0..<9)])
+        #expect(try tokens("~~a **b~~ c**") == [FlatToken(kind: .strikethrough, range: 0..<9)])
+        #expect(try tokens("_*a_*") == [FlatToken(kind: .emphasis, range: 0..<4)])
+        #expect(try tokens("*_a*_") == [FlatToken(kind: .emphasis, range: 0..<4)])
+        #expect(try tokens("__a *b__ c* d*") == [FlatToken(kind: .strong, range: 0..<8)])
+        #expect(try tokens("~~a **b** c~~") == [FlatToken(kind: .strikethrough, range: 0..<13), FlatToken(kind: .strong, range: 4..<9)])
+        #expect(try tokens("**_a_**") == [FlatToken(kind: .strong, range: 0..<7), FlatToken(kind: .emphasis, range: 2..<5)])
+        #expect(try tokens("_**a**_") == [FlatToken(kind: .emphasis, range: 0..<7), FlatToken(kind: .strong, range: 1..<6)])
+        #expect(try tokens("__~~a~~__") == [FlatToken(kind: .strong, range: 0..<9), FlatToken(kind: .strikethrough, range: 2..<7)])
+        #expect(try tokens("~~_a_~~") == [FlatToken(kind: .strikethrough, range: 0..<7), FlatToken(kind: .emphasis, range: 2..<5)])
+        // A run of another character left before the pair still opens.
+        #expect(try tokens("~~a *b* c~~ *d*") == [FlatToken(kind: .strikethrough, range: 0..<11), FlatToken(kind: .emphasis, range: 4..<7),
+                                                  FlatToken(kind: .emphasis, range: 12..<15)])
+    }
+
     @Test func inlineConstructsDoNotSpanLines() throws {
         #expect(try tokens("**a\u{2028}b**") == [])
         #expect(try tokens("`a\u{2029}b`") == [])
@@ -426,7 +528,10 @@ func merge(_ tokens: [FlatToken]) -> [FlatToken] {
                       "\r\n", "\r", "\u{2028}", "\u{2029}", "\u{0B}", "\u{0C}", "\u{85}", "\u{3000}", "_", "~", "~~", "~~~", "````",
                       "*a*", "**b**", "`c`", "[d](e)", "](f)", "<g:h>", "[*", "*](f)", "``",
                       "https://", "http://a.b/", "https://c.d/(e)", "(https://f.g", "<https://h.i>", "x.y", "@",
-                      "-", "---", "___", "- - -", "[ ] ", "[x] ", "[X] ", "- [ ] ", ">>", "> # ", "> - [x] "]
+                      "-", "---", "___", "- - -", "[ ] ", "[x] ", "[X] ", "- [ ] ", ">>", "> # ", "> - [x] ",
+                      "__", "_a_", "__b__", "~~c~~", "b_", "_c", "日_", "_本", "~~d", "e~~", "https://j.k/l_m_", "https://n.o/__p__",
+                      "_https://q.r/s_?", "x=_https://t.u/v_", "**https://e.f/a**", "~~https://g.h/a~~", "i.j/", "(_n_)",
+                      "https://k.l/*x*/", "/_y_", ":"]
         let breaks: Set<UInt16> = [0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029]
         let tokenizer = MarkdownTokenizer()
         var generator = SplitMix(seed: 0x5EED)

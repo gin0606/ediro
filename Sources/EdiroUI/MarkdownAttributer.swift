@@ -75,7 +75,7 @@ public struct MarkdownAttributer {
 /// 見た目の組み合わせは種別の数で限られる。
 private final class StyleAttributes {
   private let resolver: FontResolver
-  /// 色を持たない見た目 (本文と、本文の中の太字・斜体) の色。
+  /// 色を持たない見た目 (本文と、本文の中の太字・斜体・取り消し線・URL) の色。
   private let foreground: RGBA
   private let paragraphStyle: NSParagraphStyle
   private var resolved: [SyntaxStyle: [NSAttributedString.Key: Any]] = [:]
@@ -103,6 +103,9 @@ private final class StyleAttributes {
     }
     if style.underline {
       attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+    }
+    if style.strikethrough {
+      attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
     }
     resolved[style] = attributes
     return attributes

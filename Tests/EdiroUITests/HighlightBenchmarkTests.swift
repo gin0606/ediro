@@ -66,14 +66,37 @@ extension AppKitTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["EDIRO_BENCHMARK"] == "1"))
     func measureLongLine() throws {
       let prose = String(repeating: "日本語の文章がここに続きますが途中に句読点を含めない長い文になっています", count: 5)
-      let lines: [(String, (Int) -> String, Int)] = [
+      try measureLines([
         ("longLine", { prose + "https://example.com/docs/page-\($0)を参照し、" }, 22000),
         ("dense", { "https://example.com/docs/page-\($0) " }, 22000),
         ("notes", { "本文の続きhttps://example.com/docs/page-\($0)を参照(注\($0)）し、" }, 22000),
         // 空白なしで URL が並ぶ行 (JSON の配列や、カンマでつないだ URL)。
         ("quoted", { "\"https://example.com/docs/page-\($0)\"," }, 22000),
         ("joined", { "https://example.com/docs/page-\($0)," }, 22000),
-      ]
+      ])
+    }
+
+    /// `_` を含む URL が並ぶ 1 行。`_` のある本文は、記法の対応付けの前にも URL を検出する。
+    /// underscored は記法のない行、emphasized は URL を `_` の斜体で囲み、閉じの `_` が URL の
+    /// 末尾に付く行、strong は URL を `__` の太字で囲む行。記法で区切った区間は、検出し直す窓が増える。
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["EDIRO_BENCHMARK"] == "1"))
+    func measureUnderscoredURLs() throws {
+      try measureLines(
+        [
+          ("underscored", { "https://example.com/docs/page_\($0)_v2 " }, 22000),
+          ("emphasized", { "_see https://example.com/docs/page_\($0)_ " }, 22000),
+          ("strong", { "本文、__https://example.com/docs/page_\($0)__ と" }, 22000),
+          // __ で囲んだ URL が空白を挟まずに並ぶ行。検出器は __ の直後に URL を見つけないので、
+          // スキームから探し直す。その範囲は空白で区切られない。
+          ("quotedStrong", { "\"__https://example.com/docs/page_\($0)__\"," }, 22000),
+        ], urlPrefix: "https://example.com/docs/page_")
+    }
+
+    /// `piece` を繋いで `size` 字ほどにした行ごとに、開く時間と、URL の中・手前への打鍵を測る。
+    /// 打鍵する URL は、行の中ほどの `urlPrefix` に番号が続く所。
+    private func measureLines(
+      _ lines: [(String, (Int) -> String, Int)], urlPrefix: String = "https://example.com/docs/page-"
+    ) throws {
       let state = makeState()
       let attributer = MarkdownAttributer(theme: state.theme, preferences: state.preferences)
       for (name, piece, size) in lines {
@@ -101,7 +124,7 @@ extension AppKitTests {
         defer { editing.observation?.cancel() }
         let fenced = try Editing(text: "```\n" + line, attributer: attributer)
         defer { fenced.observation?.cancel() }
-        let middle = (line as NSString).range(of: "https://example.com/docs/page-\(count / 2)").location
+        let middle = (line as NSString).range(of: "\(urlPrefix)\(count / 2)").location
         // URL の中と、その URL の窓のすぐ手前への打鍵。毎回違う文字を打つ。
         let inURL = try editing.measure(at: Position(0, middle + 20), distinct: true)
         let beforeURL = try editing.measure(at: Position(0, middle - 9), distinct: true)

@@ -340,9 +340,10 @@ the changed lines and those their states reach. A keystroke should take at most 
 UTF-16 units, the size the application benchmarks; keep tokenizers to simple per-line
 scanning. The cost grows with the lines a state change reaches.
 
-`MarkdownTokenizer` recognizes headings with their level, strong, emphasis, inline code,
-fenced code blocks, links, list markers, task list items' `[ ]` and `[x]`, blockquotes,
-thematic breaks and URLs, exposed as `MarkdownTokenKind` with conversions to and from
+`MarkdownTokenizer` recognizes headings with their level, strong, emphasis,
+strikethrough, inline code, fenced code blocks, links, list markers, task list items'
+`[ ]` and `[x]`, blockquotes, thematic breaks and URLs, exposed as
+`MarkdownTokenKind` with conversions to and from
 token kind and modifier strings. A fence is a run of three or more backticks or tildes
 after any spaces and tabs. A line starting with a fence opens a block, and so does one
 with a fence right after a list marker, whose marker keeps its token and whose code token
@@ -368,21 +369,32 @@ headings and blockquotes, hold inline constructs, which stay within the line, wh
 VT, FF, CR, NEL, U+2028 and U+2029 all end, and follow CommonMark's precedence: backslash
 escapes, then inline code and autolinks, whose contents stay literal, then links, whose
 labels may contain balanced brackets and whose destinations balanced parentheses or `<…>`,
-then strong and emphasis. Strong and emphasis ignore the characters around their markers,
-so markers between Japanese characters count, and never pair across the boundary of inline
-code, an autolink or a link. Escapes and autolinks have no token of their own. Tokens nest
-without crossing, an enclosing token before the tokens inside it, so an application can
-style the inner ones on top of the outer.
+then strong (`**` or `__`), emphasis (`*` or `_`) and strikethrough (`~~`; a single `~` is
+text). A marker pairs with the nearest run of its character before it that may still open,
+which `~~` before whitespace does not. `*` and `~` ignore the letters around their
+markers, so markers between Japanese characters count, while `_` is no opening marker
+right after a Unicode letter or number, with any marks after it, nor a closing one right
+before a letter, mark or number, as in `snake_case`. Underscores inside a URL of the text
+outside code and autolinks, in link labels too, are no markers, except those among the
+`?`, `!`, `.`, `,`, `:`, `*`, `_`, `~`, `'`, `"` and `)` closing no `(` ending the URL,
+which GitHub leaves out of an autolink; they may close a construct around the URL but open
+none. Neither are those of a link the detector finds at a scheme that is no URL, as one
+too long for it to see whole or one starting before the scheme. Once a pair is made, the
+runs of other characters between its markers no longer open, so markers of different
+characters never cross, and no pair spans the boundary of inline code, an autolink or a
+link. Escapes and autolinks have no token of their own. Tokens nest without crossing, an
+enclosing token before the tokens inside it, so an application can style the inner ones on
+top of the outer.
 
 A `url` token marks an http or https URL that can be opened: a link destination starting
 with `http://` or `https://` in any case (inside the brackets of `<…>`, never the label),
 the inside of an autolink with such a scheme outside link labels, or a URL in plain text.
-Plain text is what lies outside inline code, autolinks, links, the markers of strong and
-emphasis and line-start markers, so it includes the text inside strong, emphasis,
-headings and blockquotes, but never code blocks. `NSDataDetector` finds the URLs there,
-and only those written starting with `http://` or `https://` count; a URL never extends
-beyond its span of plain text, and the detector's result is not adjusted. A token covers
-the text as written, backslash escapes included;
+Plain text is what lies outside inline code, autolinks, links, the markers of strong,
+emphasis and strikethrough and line-start markers, so it includes the text inside strong,
+emphasis, strikethrough, headings and blockquotes, but never code blocks. `NSDataDetector`
+finds the URLs there, and only those written starting with `http://` or `https://` count;
+a URL never extends beyond its span of plain text, and the detector's result is not
+adjusted. A token covers the text as written, backslash escapes included;
 `MarkdownTokenizer.address(ofURLTokenAt:in:inLinkDestination:)` gives the address it
 stands for, with the escapes resolved except inside an autolink, as CommonMark does.
 
@@ -424,7 +436,11 @@ in a draft of 25,000 UTF-16 units with about 150 URLs takes about 6 ms rather th
 exchange, text in a code block costs what the same text costs outside one, though it has
 no `url` token: opening that draft takes about 12 ms rather than 1, opening or pasting
 the long lines above inside a code block the times given for them, and a keystroke in
-such a line up to about 3 ms; its windows fill the same cache.
+such a line up to about 3 ms; its windows fill the same cache. To leave out the
+underscores inside URLs, a span of plain text holding an underscore is searched for URLs
+before the markers pair too, and the parts markers then split it into are searched again.
+The detector finds no URL right after `__`, so the window of a scheme right after
+underscores that may open is searched on its own as well.
 
 ## Providers, async results and concurrency
 
