@@ -37,7 +37,6 @@ final class ReferenceTextView {
     window.isReleasedWhenClosed = false
     window.contentView = scrollView
     window.makeFirstResponder(textView)
-    window.orderFront(nil)
   }
 
   func close() { window.close() }

@@ -51,9 +51,7 @@ extension AppKitTests {
         contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
         styleMask: [.titled], backing: .buffered, defer: false)
       window.contentView = controller.scrollView
-      defer { window.orderOut(nil) }
       window.makeFirstResponder(view)
-      window.orderFront(nil)
       let location = (prefix as NSString).length
       view.select([caret(location)], primary: 0)
       try #require(controller.scrollView.contentView.bounds.minY > 0)

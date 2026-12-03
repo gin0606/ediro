@@ -28,7 +28,6 @@ extension AppKitTests {
       window.contentView = controller.scrollView
       controller.editorView.setFrameSize(controller.scrollView.contentSize)
       window.makeFirstResponder(controller.editorView)
-      window.orderFront(nil)
       retainedEditors.append((window, controller))
       return (window, controller.editorView)
     }
