@@ -223,6 +223,37 @@ extension AppKitTests {
       #expect(enterAtEnd(of: "```\nx\n```\n- a").text == "```\nx\n```\n- a\n- ")
     }
 
+    // 記号の直後のフェンスで開いたコードブロックの中に入れたマーカーは、リストのキーで消せない。
+    @Test(arguments: [
+      ("- ```js", "- ```js\n  "), ("1. ~~~", "1. ~~~\n   "), ("  -\t```", "  -\t```\n   \t"),
+    ])
+    func 記号の直後のフェンスでコードブロックを開く行では本文の位置から次の行を始める(
+      text: String, expected: String
+    ) {
+      #expect(enterAtEnd(of: text).text == expected)
+    }
+
+    @Test func フェンスがキャレットより前に収まらなければ項目を続ける() {
+      func enter(in text: String, selecting range: NSRange) -> String {
+        let (view, _) = makeEditor(text: text)
+        view.select([range], primary: 0)
+        self.enter(view)
+        return view.text
+      }
+      #expect(enter(in: "- ```js", selecting: caret(4)) == "- ``\n- `js")
+      // 後ろに ` のあるバッククォートの並びはフェンスにならない。
+      #expect(enter(in: "- ```a``` b", selecting: caret(11)) == "- ```a``` b\n- ")
+      #expect(enter(in: "- ```js", selecting: NSRange(location: 2, length: 3)) == "- \n- js")
+      // 後ろの行の区切りの先のフェンスは、この行のものではない。
+      for separator in ["\u{2028}", "\u{2029}", "\u{0C}", "\u{85}"] {
+        #expect(enter(in: "- a" + separator + "```js", selecting: caret(3)) == "- a\n- " + separator + "```js")
+      }
+    }
+
+    @Test func 記号の直後のフェンスで開いたコードブロックが閉じた後では項目を続ける() {
+      #expect(enterAtEnd(of: "- ```js\n  x\n  ```\n- a").text == "- ```js\n  x\n  ```\n- a\n- ")
+    }
+
     // CR と CRLF は、エディタの本文 (Document) が LF に揃えるので本文に残らない。
     @Test(arguments: ["\u{2029}", "\u{2028}", "\u{0C}", "\u{85}"])
     func 改行以外の行の区切りも表示と同じく行を分ける(separator: String) {

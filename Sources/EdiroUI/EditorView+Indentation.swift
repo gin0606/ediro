@@ -28,8 +28,10 @@ extension EditorView {
   }
 
   /// `start` から始まる行がコードブロックの中にあるか。フェンスの内側の行は、行頭からエンジンの
-  /// `codeBlock` トークンになる。フェンスの行も行頭から `codeBlock` になるので中として扱うが、
-  /// バッククォートで始まる行はリスト行にならないので、リスト行の判定には響かない。
+  /// `codeBlock` トークンになる。ブロックを開く・閉じるフェンスの行も行頭から `codeBlock` になる
+  /// ので中として扱うが、字下げの後がバッククォートかチルダで始まる行はリスト行にならないので、
+  /// リスト行の判定には響かない。リストの記号の直後のフェンス (`- ```js`) の行は、`codeBlock` が
+  /// フェンスから始まるので中として扱わず、リスト行のまま。
   func isInCodeBlock(lineStartingAt start: Int) -> Bool {
     let position = position(of: start)
     guard let tokens = try? document.lineTokens(in: position.line..<(position.line + 1)) else {

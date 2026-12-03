@@ -65,15 +65,22 @@ public enum MarkdownTokenKind: Hashable, Sendable {
 /// Besides LF, the characters a regular expression treats as ending a line (VT, FF, CR,
 /// NEL, U+2028 and U+2029) start a new line here too, as they do in the editor's display.
 ///
-/// A line starting with three backticks opens a fenced code block, and the next such line
-/// closes it. An unclosed block runs to the end of the document, as in CommonMark. Inside a
-/// block each line is one `codeBlock` token including its line break, so the whole block,
-/// empty lines included, shares one style; the closing line's token covers its three
-/// backticks only, and the rest of that line is tokenized as usual.
+/// A line starting with a fence, a run of three or more backticks or tildes after any
+/// number of spaces and tabs, opens a fenced code block. The next line starting with a
+/// fence of the same character at least as long closes it, as in CommonMark. A fence right
+/// after a list marker, as in `- ```js`, opens a block too: the marker keeps its
+/// `listMarker` token and the block's token starts at the fence. A backtick fence with a
+/// backtick after it on its line opens no block, as in CommonMark, and the line is text. An
+/// unclosed block runs to the end of the document, as in CommonMark. Inside a block each
+/// line is one `codeBlock` token including its line break, so the whole block, empty lines
+/// included, shares one style; the closing line's token covers the line up to the end of
+/// its fence only, and the rest of that line is tokenized as usual. Lines indented by four
+/// spaces without a fence are not code.
 ///
 /// Outside code blocks a line has at most one line-start construct: a heading or a
 /// blockquote, whose token covers the whole line, or a list marker. The text after its
-/// marker, or the whole line without one, holds inline constructs, which never span lines.
+/// marker, unless a fence opens a block there, or the whole line without one, holds inline
+/// constructs, which never span lines.
 /// They are recognized in CommonMark's order of precedence:
 ///
 /// 1. A backslash before ASCII punctuation makes that character literal.
@@ -106,8 +113,8 @@ public enum MarkdownTokenKind: Hashable, Sendable {
 /// The detector sees a window around each `http` of a span rather than the whole span,
 /// since distant text changes its results and a long line would take too long. The
 /// package README's Line tokenization section describes the window. Results are cached by
-/// window text. Each line also has the detector see the windows it would have if it
-/// started in the other state, without their tokens, so when a fence opens or closes and
+/// window text. Each line also has the detector see the windows it would have in any other
+/// state it could start in, without their tokens, so when a fence opens or closes and
 /// the lines after it change state, their windows are cached already, even in a draft
 /// opened inside an unclosed code block. Text in a code block thus costs as much to
 /// tokenize as the same text outside one.
@@ -117,7 +124,15 @@ public enum MarkdownTokenKind: Hashable, Sendable {
 public struct MarkdownTokenizer: LineTokenizer {
     public enum State: Hashable, Sendable {
         case text
-        case codeBlock
+        /// Inside a fenced code block, which a fence of the same marker at least `length`
+        /// characters long closes.
+        case codeBlock(marker: FenceMarker, length: Int)
+    }
+
+    /// The character a fence is a run of.
+    public enum FenceMarker: Hashable, Sendable {
+        case backtick
+        case tilde
     }
 
     let detector = URLDetector()
@@ -141,22 +156,31 @@ public struct MarkdownTokenizer: LineTokenizer {
         while true {
             let end = scanner.lineEnd(from: start)
             let breakEnd = end < length ? end + 1 : units.count
-            let fence = end - start >= 3 && units[start] == backtick && units[start + 1] == backtick && units[start + 2] == backtick
+            let fence = scanner.fence(in: start..<end)
             switch (state, fence) {
-            case (.text, false):
-                scanner.text(start..<end)
-            case (.text, true):
+            case (.text, let fence?) where scanner.opens(fence, before: end):
                 if breakEnd > start { scanner.add(start..<breakEnd, .codeBlock) }
-                other.inline(start + 3..<end)
-                state = .codeBlock
-            case (.codeBlock, false):
-                if breakEnd > start { scanner.add(start..<breakEnd, .codeBlock) }
-                other.text(start..<end)
-                state = .codeBlock
-            case (.codeBlock, true):
-                scanner.add(start..<(start + 3), .codeBlock)
-                scanner.inline(start + 3..<end)
+                other.inline(fence.end..<end)
+                state = .codeBlock(marker: fence.marker, length: fence.length)
+            case (.text, let fence):
+                if let (codeStart, fence) = scanner.text(start..<end) {
+                    scanner.add(codeStart..<breakEnd, .codeBlock)
+                    state = .codeBlock(marker: fence.marker, length: fence.length)
+                }
+                // A fence that cannot open a block can still close one.
+                if let fence { other.inline(fence.end..<end) }
+            case (.codeBlock(let marker, let openLength), let fence?) where fence.marker == marker && fence.length >= openLength:
+                scanner.add(start..<fence.end, .codeBlock)
+                scanner.inline(fence.end..<end)
                 state = .text
+                // In text the line is text when its fence cannot open a block.
+                if !scanner.opens(fence, before: end) { other.text(start..<end) }
+            case (.codeBlock, let fence):
+                if breakEnd > start { scanner.add(start..<breakEnd, .codeBlock) }
+                // In another code block a fence would close it; in text it opens one, or the
+                // line is text when it cannot.
+                if let fence { other.inline(fence.end..<end) }
+                if fence.map({ !scanner.opens($0, before: end) }) ?? true { other.text(start..<end) }
             }
             guard end < length else { break }
             start = end + 1
@@ -168,6 +192,7 @@ public struct MarkdownTokenizer: LineTokenizer {
 private let newline: UInt16 = 0x0A
 private let carriageReturn: UInt16 = 0x0D
 private let backtick: UInt16 = 0x60
+private let tilde: UInt16 = 0x7E
 private let asterisk: UInt16 = 0x2A
 private let backslash: UInt16 = 0x5C
 private let space: UInt16 = 0x20
@@ -292,28 +317,58 @@ private struct Scanner {
         units[index] == backslash && index + 1 < end && isASCIIPunctuation(units[index + 1])
     }
 
-    /// One line of text, `line` excluding its line break.
-    mutating func text(_ line: Range<Int>) {
+    typealias Fence = (marker: MarkdownTokenizer.FenceMarker, length: Int, end: Int)
+
+    /// The fence at the start of `line`: blanks, then a run of three or more backticks or
+    /// tildes. `end` is where the run ends.
+    func fence(in line: Range<Int>) -> Fence? {
+        let start = skipBlanks(from: line.lowerBound, before: line.upperBound)
+        guard start < line.upperBound else { return nil }
+        let unit = units[start]
+        let marker: MarkdownTokenizer.FenceMarker
+        switch unit {
+        case backtick: marker = .backtick
+        case tilde: marker = .tilde
+        default: return nil
+        }
+        var end = start
+        while end < line.upperBound, units[end] == unit { end += 1 }
+        return end - start >= 3 ? (marker, end - start, end) : nil
+    }
+
+    /// Whether `fence`, which a line ending at `end` starts with, can open a block: as in
+    /// CommonMark, a backtick fence cannot when a backtick follows it on the line.
+    func opens(_ fence: Fence, before end: Int) -> Bool {
+        fence.marker == .tilde || !units[fence.end..<end].contains(backtick)
+    }
+
+    /// One line of text, `line` excluding its line break. When a fence follows its list
+    /// marker, returns where the fence starts and the fence, and leaves the code block's token
+    /// to the caller.
+    @discardableResult
+    mutating func text(_ line: Range<Int>) -> (start: Int, fence: Fence)? {
         let start = line.lowerBound, end = line.upperBound
         var hashes = start
         while hashes < end, units[hashes] == 0x23 { hashes += 1 }
         if (1...6).contains(hashes - start), isBlank(hashes, before: end) {
             add(line, .heading(level: hashes - start))
             inline(hashes..<end)
-            return
+            return nil
         }
         let quote = skipBlanks(from: start, before: end)
         if quote < end, units[quote] == 0x3E {
             add(line, .blockquote)
             inline((quote + 1)..<end)
-            return
+            return nil
         }
         if let marker = listMarkerEnd(in: line) {
             add(start..<marker, .listMarker)
+            if let fence = fence(in: marker..<end), opens(fence, before: end) { return (marker, fence) }
             inline(marker..<end)
-            return
+            return nil
         }
         inline(line)
+        return nil
     }
 
     /// The end of a list marker with the blanks after it at the start of `line`.

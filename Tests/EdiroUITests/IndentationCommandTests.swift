@@ -163,6 +163,32 @@ extension AppKitTests {
       #expect(lines.text == text)
     }
 
+    @Test(arguments: ["~~~", "  ```", "  ~~~~"])
+    func チルダや字下げしたフェンスの中のリストに見える行もリスト行として扱わない(fence: String) {
+      let text = "\(fence)\n- a\n\(fence)"
+      let (view, _) = makeEditor(text: text)
+      let line = (fence as NSString).length + 1
+      view.select([caret(line + 3)], primary: 0)
+      tab(view)
+      #expect(view.text == "\(fence)\n- a    \n\(fence)")
+      #expect(ranges(view) == [caret(line + 7)])
+    }
+
+    @Test func リストの記号の直後のフェンスで始まるコードブロックの中もリスト行として扱わない() {
+      let text = "- ```\n  - a\n  ```"
+      let (view, _) = makeEditor(text: text)
+      view.select([caret(11)], primary: 0)
+      tab(view)
+      #expect(view.text == "- ```\n  - a    \n  ```")
+      #expect(ranges(view) == [caret(15)])
+
+      // フェンスのある行はリスト行のまま。
+      let (marker, _) = makeEditor(text: text)
+      marker.select([caret(5)], primary: 0)
+      tab(marker)
+      #expect(marker.text == "    - ```\n  - a\n  ```")
+    }
+
     @Test func 複数カーソルではカーソルごとに当て同じ行には1回だけ足す() {
       let (view, _) = makeEditor(text: "- ab\nc\n- d")
       view.select([caret(2), caret(3), caret(6), caret(10)], primary: 0)

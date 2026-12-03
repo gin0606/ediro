@@ -109,6 +109,60 @@ func merge(_ tokens: [FlatToken]) -> [FlatToken] {
         #expect(try kinds("```\nx\n``` **bold**") == [.codeBlock, .strong])
     }
 
+    // A fence is a run of three or more backticks or tildes after any blanks, and only a
+    // fence of the same character at least as long closes the block it opens.
+
+    @Test func tildesAndIndentedFencesOpenCodeBlocks() throws {
+        for text in ["~~~\n- x\n~~~", "~~~~ swift\n# x\n~~~~", "  ```\n- x\n  ```", "\t~~~\n- x\n      ~~~", "     ```\n- x\n```"] {
+            #expect(try merged(text) == [FlatToken(kind: .codeBlock, range: 0..<(text as NSString).length)], "\(text)")
+        }
+        #expect(try kinds("- a\n  ~~~\n  - x\n  ~~~\n# h") == [.listMarker, .codeBlock, .heading(level: 1)])
+    }
+
+    @Test func onlyAFenceOfTheSameCharacterAtLeastAsLongClosesABlock() throws {
+        for text in ["~~~\n```\n# x", "```\n~~~\n# x", "````\n```\n# x", "~~~~\n  ~~~\n# x", "```\n``\n# x", "~~~\n~~ x\n# x",
+                     // A fence that does not close the block leaves it as it was opened.
+                     "~~~\n```\nx\n```\n# h\n~~~", "````\n```\nx\n```\n# h\n````",
+                     // A fence after a list marker opens a block but never closes one.
+                     "```\n- ```\n# h", "~~~\n1. ~~~\n# h"] {
+            #expect(try merged(text) == [FlatToken(kind: .codeBlock, range: 0..<(text as NSString).length)], "\(text)")
+        }
+        // The closing token covers the blanks and the whole fence, longer than the opening one.
+        #expect(try tokens("```\nx\n`````") == [FlatToken(kind: .codeBlock, range: 0..<4), FlatToken(kind: .codeBlock, range: 4..<6),
+                                                FlatToken(kind: .codeBlock, range: 6..<11)])
+        #expect(try tokens("~~~\nx\n  ~~~~ **b**") == [FlatToken(kind: .codeBlock, range: 0..<4), FlatToken(kind: .codeBlock, range: 4..<6),
+                                                       FlatToken(kind: .codeBlock, range: 6..<12), FlatToken(kind: .strong, range: 13..<18)])
+    }
+
+    @Test func aFenceRightAfterAListMarkerOpensABlock() throws {
+        // The item's indented closing fence closes it rather than opening another block.
+        #expect(try tokens("- ```js\n  - x\n  ```\n- next") == [
+            FlatToken(kind: .listMarker, range: 0..<2), FlatToken(kind: .codeBlock, range: 2..<8),
+            FlatToken(kind: .codeBlock, range: 8..<14), FlatToken(kind: .codeBlock, range: 14..<19),
+            FlatToken(kind: .listMarker, range: 20..<22)])
+        #expect(try kinds("1. ~~~\n   # x\n   ~~~\n# h") == [.listMarker, .codeBlock, .heading(level: 1)])
+        // Only a fence at least as long as the item's closes its block.
+        #expect(try kinds("- ````\n  ```\n  - x\n  ```\n  ````\n# h") == [.listMarker, .codeBlock, .heading(level: 1)])
+    }
+
+    @Test func aBacktickFenceOpensABlockOnlyWithoutABacktickAfterIt() throws {
+        // As in CommonMark, such a line is text, at any indentation and after a list marker.
+        #expect(try kinds("```a``` b\n# h") == [.inlineCode, .heading(level: 1)])
+        #expect(try kinds("  ```js `x`\n# h") == [.inlineCode, .heading(level: 1)])
+        #expect(try kinds("- ```a``` b\n# h") == [.listMarker, .inlineCode, .heading(level: 1)])
+        #expect(try kinds("```js\n# h\n```") == [.codeBlock])
+        // A tilde fence may have backticks after it.
+        #expect(try kinds("~~~ a`b`\n# h\n~~~\n# h") == [.codeBlock, .heading(level: 1)])
+        #expect(try kinds("1. ~~~ `a`\n   # h\n   ~~~\n# h") == [.listMarker, .codeBlock, .heading(level: 1)])
+        // The rest of a closing line is text either way, so a backtick there does not matter.
+        #expect(try kinds("```\nx\n```a``` b\n# h") == [.codeBlock, .heading(level: 1)])
+    }
+
+    @Test func linesIndentedWithoutAFenceAreNotCode() throws {
+        #expect(try tokens("para\n\n    code **b**") == [FlatToken(kind: .strong, range: 15..<20)])
+        #expect(try tokens("para\n\n\tcode") == [])
+    }
+
     @Test func typingTheFenceRestylesTheLinesAfterIt() throws {
         let d = Document(id: "typing", text: "``\n# heading\ntext", lineTokenizer: MarkdownTokenizer())
         var reported: IndexSet?
@@ -250,7 +304,7 @@ func merge(_ tokens: [FlatToken]) -> [FlatToken] {
     @Test func tokensNestWithinLines() {
         let pieces = ["# ", "## ", "#", "> ", " >", "- ", "* ", "1. ", " ", "\t", "*", "**", "***", "`", "``", "```",
                       "[", "]", "(", ")", "](", "<", ">", "<a:", "<https:", "\\", "\"", "'", "a", "あ", "😀", "\n", "\n",
-                      "\r\n", "\r", "\u{2028}", "\u{2029}", "\u{0B}", "\u{0C}", "\u{85}", "\u{3000}", "_",
+                      "\r\n", "\r", "\u{2028}", "\u{2029}", "\u{0B}", "\u{0C}", "\u{85}", "\u{3000}", "_", "~", "~~", "~~~", "````",
                       "*a*", "**b**", "`c`", "[d](e)", "](f)", "<g:h>", "[*", "*](f)", "``",
                       "https://", "http://a.b/", "https://c.d/(e)", "(https://f.g", "<https://h.i>", "x.y", "@"]
         let breaks: Set<UInt16> = [0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029]

@@ -338,11 +338,18 @@ import Foundation
         // A line in a code block, and the rest of a fence's line opening one, have no url
         // token, but turning to text when the state changes needs no detection. So do the
         // lines after the first within one document line.
+        let backticks = MarkdownTokenizer.State.codeBlock(marker: .backtick, length: 3)
         let cases: [(line: String, without: MarkdownTokenizer.State, with: MarkdownTokenizer.State)] = [
-            ("> 見て https://example.com/a と https://example.com/b\n", .codeBlock, .text),
-            ("```> https://example.com/a\n", .text, .codeBlock),
-            ("x\u{2028}> 見て https://example.com/a\n", .codeBlock, .text),
-            ("x\u{2028}```> https://example.com/a\n", .text, .codeBlock),
+            ("> 見て https://example.com/a と https://example.com/b\n", backticks, .text),
+            ("```> https://example.com/a\n", .text, backticks),
+            ("x\u{2028}> 見て https://example.com/a\n", backticks, .text),
+            ("x\u{2028}```> https://example.com/a\n", .text, backticks),
+            ("  ~~~> https://example.com/a\n", .text, .codeBlock(marker: .tilde, length: 3)),
+            // A fence that does not close the block it is in.
+            ("~~~> https://example.com/a\n", backticks, .codeBlock(marker: .tilde, length: 3)),
+            // A backtick fence that is text, as it cannot open a block.
+            ("```a` https://example.com/a\n", .codeBlock(marker: .tilde, length: 3), .text),
+            ("- ```a` https://example.com/a\n", backticks, .text),
         ]
         for (line, without, with) in cases {
             let tokenizer = MarkdownTokenizer()
@@ -354,6 +361,15 @@ import Foundation
             #expect(tokenizer.detector.detections == detections, "\(line)")
             #expect(changed.tokens == MarkdownTokenizer().tokenize(line, startingIn: with).tokens, "\(line)")
             #expect(changed.tokens.contains { $0.kind == "url" }, "\(line)")
+        }
+        // A backtick fence that is text still closes a block, the rest of its line text.
+        let line = "```a` https://example.com/a\n"
+        for (first, then) in [(MarkdownTokenizer.State.text, backticks), (backticks, .text)] {
+            let tokenizer = MarkdownTokenizer()
+            _ = tokenizer.tokenize(line, startingIn: first)
+            let detections = tokenizer.detector.detections
+            #expect(tokenizer.tokenize(line, startingIn: then).tokens.contains { $0.kind == "url" }, "\(then)")
+            #expect(tokenizer.detector.detections == detections, "\(then)")
         }
     }
 

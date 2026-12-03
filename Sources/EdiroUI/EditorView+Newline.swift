@@ -1,5 +1,7 @@
 import AppKit
 import EdiroCore
+import EditorEngine
+import EditorMarkdown
 
 /// Enter での改行。リストの項目を続け、空の項目と空白だけの行では改行せずに 1 段ずつ戻る。
 ///
@@ -11,7 +13,9 @@ import EdiroCore
 ///    戻った先のマーカー (`returnedMarker(width:above:original:)`) にする。字下げがなければ
 ///    マーカーごと消して空行にする
 /// 3. 本文のあるリスト行で、キャレットが本文の開始位置以降: 改行して、同じ字下げと次のマーカーを
-///    入れる。チェックボックスは未チェックで入れる
+///    入れる。チェックボックスは未チェックで入れる。ただし、行頭からキャレットまでが記号の直後の
+///    フェンス (`- ```js`) でコードブロックを開くなら、マーカーを入れず、次の行を項目の本文と
+///    同じ位置から始める。コードブロックの中では、入れたマーカーをリストのキーで消せないため
 /// 4. 空白だけの行 (空行とリスト行を除く) で、キャレットが行末: 改行しない。行頭から 1 段消す
 /// 5. それ以外: ふつうの改行
 ///
@@ -113,6 +117,13 @@ extension EditorView {
       !isInCodeBlock(lineStartingAt: first.location)
     {
       guard item.isEmpty else {
+        if opensCodeBlock(before, after: item) {
+          let markerEnd = item.markerRange.upperBound
+          let blanks = NSRange(location: markerEnd, length: item.contentStart - markerEnd)
+          return inserting(
+            "\n" + ns.substring(to: item.markerRange.lowerBound)
+              + String(repeating: " ", count: item.markerRange.count) + ns.substring(with: blanks))
+        }
         let prefix =
           ns.substring(to: item.markerRange.lowerBound) + item.marker.next.text
           + afterMarker(of: item, in: ns, through: item.contentStart)
@@ -133,6 +144,17 @@ extension EditorView {
       return rewriting(to: ns.substring(from: indentUnit.outdentLength(of: line)))
     }
     return inserting(plain)
+  }
+
+  /// コードブロックの外から始まるリスト行の、行頭からキャレットまでの `text` が、項目 `item` の
+  /// 記号の直後のフェンスでコードブロックを開くか。本文が 3 つ以上の ` か ~ の並びで始まらなければ
+  /// トークン化しない。長い項目の行内の URL を Enter のたびに検出し直さないため。
+  private func opensCodeBlock(_ text: String, after item: ListLine) -> Bool {
+    let content = (text as NSString).substring(from: min(item.contentStart, text.utf16.count))
+    guard content.utf16.starts(with: "```".utf16) || content.utf16.starts(with: "~~~".utf16) else {
+      return false
+    }
+    return MarkdownTokenizer().tokenize(text, startingIn: .text).endState != .text
   }
 
   /// 項目 `item` (行 `line`) のマーカーの直後から `end` までの文字。チェックボックスは未チェックにする。

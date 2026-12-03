@@ -213,6 +213,16 @@ extension AppKitTests {
       #expect(try !styled(text, at: "plain", preferences: proportional).font.isFixedPitch)
     }
 
+    @Test func チルダのフェンスはバッククォートのフェンスと同じ見た目になる() {
+      let backticks = highlighted("```\na **b**\n\nc\n``` *d*\nplain", preferences: proportional)
+      let tildes = highlighted("~~~\na **b**\n\nc\n~~~ *d*\nplain", preferences: proportional)
+      for location in 0..<backticks.length {
+        let expected = backticks.attributes(at: location, effectiveRange: nil)
+        let actual = tildes.attributes(at: location, effectiveRange: nil)
+        #expect(NSDictionary(dictionary: actual).isEqual(to: expected), "\(location)")
+      }
+    }
+
     @Test func 閉じていないコードブロックは文書の末尾まで続く() throws {
       let text = "plain\n```\n# not a heading\n**not bold**"
       #expect(try styled(text, at: "not a heading", preferences: proportional).font.isFixedPitch)

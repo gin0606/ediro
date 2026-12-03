@@ -13,25 +13,11 @@ extension AppKitTests {
     // 測る。レイアウトと描画は含めない。CI の合否を実時間の閾値に依存させない。
     @Test(.enabled(if: ProcessInfo.processInfo.environment["EDIRO_BENCHMARK"] == "1"))
     func measureKeystroke() throws {
-      let links = { (_: Int) in
-        "# Heading\n本文と**太字**と*斜体*。\n> 引用文です。\n- item [link](https://example.com)\n`code`\n\n"
-      }
-      // 和文の段落の途中に空白なしで続く素の URL を、リンクと同じ頻度で含める。URL の後ろにも
-      // 段落が続く。URL はそれぞれ違い、検出結果を使い回せない。
-      let bareURLs = { (index: Int) in
-        "# Heading\n本文と**太字**と*斜体*。詳しくはhttps://example.com/docs/page-\(index)を参照してください。この段落はさらに続き、URL の後ろにも和文が並ぶ様子を確かめるための文章を書いておきます。\n> 引用文です。\n- item [link](https://example.com)\n`code`\n\n"
-      }
       let state = makeState()
       let attributer = MarkdownAttributer(theme: state.theme, preferences: state.preferences)
-      for (name, unit) in [("links", links), ("bareURLs", bareURLs)] {
+      for (name, unit) in [("links", Self.links), ("bareURLs", Self.bareURLs)] {
         for size in [2500, 25000] {
-          var body = ""
-          var index = 0
-          while body.count < size {
-            body += unit(index)
-            index += 1
-          }
-          body = String(body.prefix(size))
+          let body = Self.body(of: unit, size: size)
           let opened = ContinuousClock.now
           _ = Document(id: "open", text: body, lineTokenizer: MarkdownTokenizer())
           let openMs = opened.duration(to: .now) / .milliseconds(1)
@@ -127,6 +113,62 @@ extension AppKitTests {
           "BENCH \(name) utf16=\((line as NSString).length) urls=\(count) openDocumentMedianMs=\(median(opens)) openDocumentMaxMs=\(opens.max()!) openFencedMedianMs=\(median(fencedOpens)) inURLMedianMs=\(median(inURL.times)) inURLMaxMs=\(inURL.times.max()!) beforeURLMedianMs=\(median(beforeURL.times)) beforeURLMaxMs=\(beforeURL.times.max()!) fencedInURLMedianMs=\(median(fencedInURL.times)) fencedInURLMaxMs=\(fencedInURL.times.max()!)"
         )
       }
+    }
+
+    /// `~~~` と字下げしたフェンスを開く打鍵、閉じる打鍵、本文をまだ一度も本文としてトークン化して
+    /// いない状態で閉じる打鍵。比べるために ``` も同じ形で測る。ほかの計測と分けるのは、ここで作る
+    /// 文書がほかの計測の値を変えないようにするため。
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["EDIRO_BENCHMARK"] == "1"))
+    func measureFenceKinds() throws {
+      let state = makeState()
+      let attributer = MarkdownAttributer(theme: state.theme, preferences: state.preferences)
+      for (name, unit) in [("links", Self.links), ("bareURLs", Self.bareURLs)] {
+        let body = Self.body(of: unit, size: 25000)
+        for (fenceName, fence) in [("backtick", "```"), ("tilde", "~~~"), ("indented", "  ```")] {
+          // 先頭は、もう 1 文字でフェンスになる行にしておく。開く向きは本文の前に置き、閉じる
+          // 向きは開いたフェンスの次に置く。
+          let partial = String(fence.dropLast())
+          let last = String(fence.last!)
+          let column = (partial as NSString).length
+          let opening = try Editing(text: partial + "\n" + body, attributer: attributer)
+          defer { opening.observation?.cancel() }
+          let closing = try Editing(text: fence + "\n" + partial + "\n" + body, attributer: attributer)
+          defer { closing.observation?.cancel() }
+          let open = try opening.measure(at: Position(0, column), last)
+          let close = try closing.measure(at: Position(1, column), last)
+          var coldCloses: [Double] = []
+          for _ in 0..<5 {
+            let cold = try Editing(text: fence + "\n" + partial + "\n" + body, attributer: attributer)
+            defer { cold.observation?.cancel() }
+            coldCloses.append(try cold.time(at: Position(1, column), last))
+          }
+          #expect(open.lines == opening.document.snapshot.lineCount, "\(fence)")
+          #expect(close.lines == closing.document.snapshot.lineCount - 1, "\(fence)")
+          print(
+            "BENCH \(name) utf16=\(opening.document.snapshot.utf16Count) fence=\(fenceName) fenceMedianMs=\(median(open.times)) fenceMaxMs=\(open.times.max()!) closeMedianMs=\(median(close.times)) closeMaxMs=\(close.times.max()!) coldCloseMedianMs=\(median(coldCloses)) coldCloseMaxMs=\(coldCloses.max()!)"
+          )
+        }
+      }
+    }
+
+    private static func links(_: Int) -> String {
+      "# Heading\n本文と**太字**と*斜体*。\n> 引用文です。\n- item [link](https://example.com)\n`code`\n\n"
+    }
+    // 和文の段落の途中に空白なしで続く素の URL を、リンクと同じ頻度で含める。URL の後ろにも
+    // 段落が続く。URL はそれぞれ違い、検出結果を使い回せない。
+    private static func bareURLs(_ index: Int) -> String {
+      "# Heading\n本文と**太字**と*斜体*。詳しくはhttps://example.com/docs/page-\(index)を参照してください。この段落はさらに続き、URL の後ろにも和文が並ぶ様子を確かめるための文章を書いておきます。\n> 引用文です。\n- item [link](https://example.com)\n`code`\n\n"
+    }
+
+    /// `unit` を繰り返して `size` 字にした本文。
+    private static func body(of unit: (Int) -> String, size: Int) -> String {
+      var body = ""
+      var index = 0
+      while body.count < size {
+        body += unit(index)
+        index += 1
+      }
+      return String(body.prefix(size))
     }
 
     private func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }

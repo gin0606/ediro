@@ -343,9 +343,16 @@ scanning. The cost grows with the lines a state change reaches.
 `MarkdownTokenizer` recognizes headings with their level, strong, emphasis, inline code,
 fenced code blocks, links, list markers, blockquotes and URLs, exposed as
 `MarkdownTokenKind` with conversions to and from token kind and modifier strings. A fence
-left unclosed runs to the end of the document, as in CommonMark; its lines are tokens
-including their line breaks. A line holds at most one heading, blockquote or list marker;
-the text after the marker, headings and blockquotes included, holds inline constructs,
+is a run of three or more backticks or tildes after any spaces and tabs. A line starting
+with a fence opens a block, and so does one with a fence right after a list marker, whose
+marker keeps its token and whose code token starts at the fence. A backtick fence with a
+backtick after it on its line opens none, and the line is text, as in CommonMark. Only
+the next line starting with a fence of the same character at least as long closes the
+block, as in CommonMark, and the rest of the closing line is text; lines indented without
+a fence are not code. A fence left unclosed runs to the end of the document, as in
+CommonMark; the block's lines but the closing one are tokens including their line breaks.
+A line holds at most one heading, blockquote or list marker; the text after the marker,
+unless a fence opens a block there, and headings and blockquotes, hold inline constructs,
 which stay within the line, which LF, VT, FF, CR, NEL, U+2028 and U+2029 all end, and
 follow CommonMark's precedence: backslash escapes, then inline code and autolinks, whose
 contents stay literal, then links, whose labels may contain balanced brackets and whose
@@ -398,15 +405,15 @@ window. The detector slows on text other than ASCII after an open bracket, where
 2,048-unit window takes about 15 ms. Detecting every URL of text the tokenizer has not
 seen costs more: a line of 22,000 UTF-16 units with 100 to 650 URLs takes 20 to 45 ms the
 first time, and one made only of URLs joined by `&` without spaces several hundred.
-So the tokenizer also has the detector see the windows each line would have if it
-started in the other state, inside or outside a code block, and drops their tokens. When
-a fence opens or closes, the lines whose state changes find their windows cached, even
-in a draft opened inside an unclosed code block: closing that fence in a draft of 25,000
-UTF-16 units with about 150 URLs takes about 6 ms rather than 16. In exchange, text in a
-code block costs what the same text costs outside one, though it has no `url` token:
-opening that draft takes about 12 ms rather than 1, opening or pasting the long lines
-above inside a code block the times given for them, and a keystroke in such a line up to
-about 3 ms; its windows fill the same cache.
+So the tokenizer also has the detector see the windows each line would have in any other
+state it could start in, outside a code block or inside one of another fence, and drops
+their tokens. When a fence opens or closes, the lines whose state changes find their
+windows cached, even in a draft opened inside an unclosed code block: closing that fence
+in a draft of 25,000 UTF-16 units with about 150 URLs takes about 6 ms rather than 16. In
+exchange, text in a code block costs what the same text costs outside one, though it has
+no `url` token: opening that draft takes about 12 ms rather than 1, opening or pasting
+the long lines above inside a code block the times given for them, and a keystroke in
+such a line up to about 3 ms; its windows fill the same cache.
 
 ## Providers, async results and concurrency
 
