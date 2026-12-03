@@ -174,6 +174,16 @@ extension AppKitTests {
       #expect(ranges(view) == [caret(line + 7)])
     }
 
+    @Test(arguments: ["- - -", "* * *", "  - ---"])
+    func 区切り線の行はリスト行として扱わない(text: String) {
+      let (view, _) = makeEditor(text: text)
+      let end = (text as NSString).length
+      view.select([caret(end)], primary: 0)
+      tab(view)
+      #expect(view.text == text + "    ")
+      #expect(ranges(view) == [caret(end + 4)])
+    }
+
     @Test func リストの記号の直後のフェンスで始まるコードブロックの中もリスト行として扱わない() {
       let text = "- ```\n  - a\n  ```"
       let (view, _) = makeEditor(text: text)

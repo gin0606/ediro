@@ -341,27 +341,38 @@ UTF-16 units, the size the application benchmarks; keep tokenizers to simple per
 scanning. The cost grows with the lines a state change reaches.
 
 `MarkdownTokenizer` recognizes headings with their level, strong, emphasis, inline code,
-fenced code blocks, links, list markers, blockquotes and URLs, exposed as
-`MarkdownTokenKind` with conversions to and from token kind and modifier strings. A fence
-is a run of three or more backticks or tildes after any spaces and tabs. A line starting
-with a fence opens a block, and so does one with a fence right after a list marker, whose
-marker keeps its token and whose code token starts at the fence. A backtick fence with a
-backtick after it on its line opens none, and the line is text, as in CommonMark. Only
-the next line starting with a fence of the same character at least as long closes the
-block, as in CommonMark, and the rest of the closing line is text; lines indented without
-a fence are not code. A fence left unclosed runs to the end of the document, as in
-CommonMark; the block's lines but the closing one are tokens including their line breaks.
-A line holds at most one heading, blockquote or list marker; the text after the marker,
-unless a fence opens a block there, and headings and blockquotes, hold inline constructs,
-which stay within the line, which LF, VT, FF, CR, NEL, U+2028 and U+2029 all end, and
-follow CommonMark's precedence: backslash escapes, then inline code and autolinks, whose
-contents stay literal, then links, whose labels may contain balanced brackets and whose
-destinations balanced parentheses or `<…>`, then strong and emphasis. Strong and emphasis
-ignore the characters around their markers, so markers between Japanese characters count,
-and never pair across the boundary of inline code, an autolink or a link. Escapes and
-autolinks have no token of their own. Tokens nest without crossing, an enclosing token
-before the tokens inside it, so an application can style the inner ones on top of the
-outer.
+fenced code blocks, links, list markers, task list items' `[ ]` and `[x]`, blockquotes,
+thematic breaks and URLs, exposed as `MarkdownTokenKind` with conversions to and from
+token kind and modifier strings. A fence is a run of three or more backticks or tildes
+after any spaces and tabs. A line starting with a fence opens a block, and so does one
+with a fence right after a list marker, whose marker keeps its token and whose code token
+starts at the fence. A backtick fence with a backtick after it on its line opens none, and
+the line is text, as in CommonMark. Only the next line starting with a fence of the same
+character at least as long closes the block, as in CommonMark, and the rest of the closing
+line is text; lines indented without a fence are not code. A fence left unclosed runs to
+the end of the document, as in CommonMark; the block's lines but the closing one are
+tokens including their line breaks. A line starts with at most one heading, blockquote,
+thematic break or list marker. A thematic break is a line of three or more of one of `-`,
+`*` and `_` and blanks only, so `- - -` is no list item, except that right after a
+paragraph line a single run of hyphens such as `---` is none, as CommonMark makes it the
+underline of a heading, which is not recognized. `MarkdownTokenizer.isThematicBreak(_:)`
+applies the same rule to a line's text, taking the line before as no paragraph line. A
+paragraph line holds none of these constructs and is neither blank nor a fence's or a code
+block's; whether the line before is one is part of the state, so a line turning into or
+out of one retokenizes the line after it too. A list marker may be followed by a task list
+item's `[ ]` or `[x]` and a blank, unless its number has digits other than ASCII ones,
+which the marker itself allows. After a blockquote's `>` comes a heading, a list marker or
+a nested blockquote holding the same, each token starting at its marker, but no thematic
+break or fence. The text after the markers, unless a fence opens a block there, and
+headings and blockquotes, hold inline constructs, which stay within the line, which LF,
+VT, FF, CR, NEL, U+2028 and U+2029 all end, and follow CommonMark's precedence: backslash
+escapes, then inline code and autolinks, whose contents stay literal, then links, whose
+labels may contain balanced brackets and whose destinations balanced parentheses or `<…>`,
+then strong and emphasis. Strong and emphasis ignore the characters around their markers,
+so markers between Japanese characters count, and never pair across the boundary of inline
+code, an autolink or a link. Escapes and autolinks have no token of their own. Tokens nest
+without crossing, an enclosing token before the tokens inside it, so an application can
+style the inner ones on top of the outer.
 
 A `url` token marks an http or https URL that can be opened: a link destination starting
 with `http://` or `https://` in any case (inside the brackets of `<…>`, never the label),

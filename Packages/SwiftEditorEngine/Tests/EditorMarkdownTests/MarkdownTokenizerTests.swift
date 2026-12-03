@@ -175,6 +175,122 @@ func merge(_ tokens: [FlatToken]) -> [FlatToken] {
         s.cancel()
     }
 
+    // A task list item's `[ ]` or `[x]` follows its list marker, as the app's list keys read it.
+
+    @Test func taskMarkersFollowAListMarkerAndABlank() throws {
+        #expect(try tokens("- [ ] a") == [FlatToken(kind: .listMarker, range: 0..<2), FlatToken(kind: .taskMarker, range: 2..<5)])
+        #expect(try tokens("  1. [x]\t**a**") == [FlatToken(kind: .listMarker, range: 0..<5), FlatToken(kind: .taskMarker, range: 5..<8),
+                                                  FlatToken(kind: .strong, range: 9..<14)])
+        #expect(try tokens("* [x] ") == [FlatToken(kind: .listMarker, range: 0..<2), FlatToken(kind: .taskMarker, range: 2..<5)])
+        // A box at the line's end, an uppercase X, no blank after the box, or no list marker.
+        for text in ["- [ ]", "- [X] a", "- [x]a", "- [  ] a", "- [\t] a"] {
+            #expect(try kinds(text) == [.listMarker], "\(text)")
+        }
+        #expect(try kinds("[ ] a") == [])
+        // Only after a marker the app's list keys read: its number is ASCII digits.
+        #expect(try kinds("+ [ ] a") == [.listMarker, .taskMarker])
+        #expect(try kinds("１. [x] a") == [.listMarker])
+        #expect(try kinds("1１. [x] a") == [.listMarker])
+        #expect(try kinds("10. [x] a") == [.listMarker, .taskMarker])
+    }
+
+    // A thematic break is a line of three or more of one of `-`, `*` and `_` and blanks only.
+
+    @Test func thematicBreaksComeBeforeListMarkers() throws {
+        for text in ["---", "***", "___", "- - -", "* * *", "_ _ _", "  -- -\t", "*****", "\t- ---"] {
+            #expect(try tokens(text) == [FlatToken(kind: .thematicBreak, range: 0..<(text as NSString).length)], "\(text)")
+        }
+        #expect(try kinds("--") == [])
+        #expect(try kinds("-*-") == [])
+        #expect(try kinds("***a") == [])
+        #expect(try kinds("* * * a") == [.listMarker])
+        #expect(try kinds("- - - a") == [.listMarker])
+    }
+
+    @Test func isThematicBreakFollowsTheTokens() throws {
+        for line in ["---", "- - -", "  * * *\t", "___", "\t- ---", "--", "-*-", "- - - a", "* [ ] x", "- a", "", "  ", "x"] {
+            let whole = [FlatToken(kind: .thematicBreak, range: 0..<(line as NSString).length)]
+            #expect(MarkdownTokenizer.isThematicBreak(line) == (try tokens(line) == whole), "\(line)")
+        }
+    }
+
+    @Test func aRunOfHyphensRightAfterAParagraphLineIsNoThematicBreak() throws {
+        #expect(try tokens("para\n---") == [])
+        #expect(try tokens("para\n  --- ") == [])
+        // That line is a paragraph line itself.
+        #expect(try tokens("para\n---\n---") == [])
+        // After any other line, or as the first, it is one.
+        for text in ["---", "# h\n---", "- item\n---", "> q\n---", "\n---", "  \n---", "***\n---", "```\nx\n```\n---",
+                     "- ```\n---\n```\n---"] {
+            let length = (text as NSString).length
+            #expect(try merged(text).last == FlatToken(kind: .thematicBreak, range: (length - 3)..<length), "\(text)")
+        }
+        // Breaks other than a single run of hyphens are ones after a paragraph line too.
+        for text in ["para\n***", "para\n___", "para\n- - -", "para\n-- -"] {
+            #expect(try kinds(text) == [.thematicBreak], "\(text)")
+        }
+        // The state carries across lines that other line breaks than LF end.
+        #expect(try kinds("para\u{2028}---") == [])
+        #expect(try kinds("para\u{2028}\u{2028}---") == [.thematicBreak])
+        #expect(try kinds("para\u{2028}\n---") == [.thematicBreak])
+    }
+
+    @Test func emptyingTheParagraphLineMakesTheNextLineAThematicBreak() throws {
+        let d = Document(id: "typing", text: "para\n---\nafter", lineTokenizer: MarkdownTokenizer())
+        var reported: IndexSet?
+        let s = try d.observe { reported = $0.retokenizedLines }
+        #expect(try d.lineTokens(in: 0..<3).isEmpty)
+        // The line after `---` too, which was after a paragraph line, `---` being one.
+        try d.apply([TextEdit(TextRange(Position(0, 0), Position(0, 4)), "")])
+        #expect(reported == IndexSet(integersIn: 0..<3))
+        #expect(try d.lineTokens(in: 1..<2).map { MarkdownTokenKind($0) } == [.thematicBreak])
+        try d.apply([TextEdit(TextRange(Position(0, 0), Position(0, 0)), "x")])
+        #expect(reported == IndexSet(integersIn: 0..<3))
+        #expect(try d.lineTokens(in: 0..<3).isEmpty)
+        // Typing within a paragraph line leaves the next line as it was.
+        try d.apply([TextEdit(TextRange(Position(0, 1), Position(0, 1)), "y")])
+        #expect(reported == IndexSet(integer: 0))
+        s.cancel()
+    }
+
+    // After a blockquote's `>` come headings, list markers with task markers, and nested
+    // blockquotes, but no thematic breaks or fences.
+
+    @Test func blockquotesHoldHeadingsListsAndBlockquotes() throws {
+        #expect(try tokens("> # h") == [FlatToken(kind: .blockquote, range: 0..<5), FlatToken(kind: .heading(level: 1), range: 2..<5)])
+        #expect(try tokens(">## *h*") == [FlatToken(kind: .blockquote, range: 0..<7), FlatToken(kind: .heading(level: 2), range: 1..<7),
+                                          FlatToken(kind: .emphasis, range: 4..<7)])
+        #expect(try tokens("> - a") == [FlatToken(kind: .blockquote, range: 0..<5), FlatToken(kind: .listMarker, range: 2..<4)])
+        #expect(try tokens(">  1. [x] a") == [FlatToken(kind: .blockquote, range: 0..<11), FlatToken(kind: .listMarker, range: 3..<6),
+                                              FlatToken(kind: .taskMarker, range: 6..<9)])
+        #expect(try tokens(">> a") == [FlatToken(kind: .blockquote, range: 0..<4), FlatToken(kind: .blockquote, range: 1..<4)])
+        #expect(try tokens("  > > - [ ] **a**") == [
+            FlatToken(kind: .blockquote, range: 0..<17), FlatToken(kind: .blockquote, range: 4..<17),
+            FlatToken(kind: .listMarker, range: 6..<8), FlatToken(kind: .taskMarker, range: 8..<11), FlatToken(kind: .strong, range: 12..<17)])
+        #expect(try kinds("> > > # h") == [.blockquote, .blockquote, .blockquote, .heading(level: 1)])
+        let deep = String(repeating: ">", count: 25000) + " # h"
+        #expect(try kinds(deep) == Array(repeating: .blockquote, count: 25000) + [.heading(level: 1)])
+        #expect(try kinds("> #h") == [.blockquote])
+    }
+
+    @Test func blockquotesHoldNoThematicBreaksOrFences() throws {
+        for text in ["> ---", "> - - -", "> * * *", ">> ___"] {
+            #expect(try kinds(text).allSatisfy { $0 == .blockquote }, "\(text)")
+        }
+        #expect(try kinds("> ```\n# h") == [.blockquote, .heading(level: 1)])
+        #expect(try kinds("> - ```js\n# h") == [.blockquote, .listMarker, .heading(level: 1)])
+    }
+
+    // Constructs not recognized keep the tokens they had.
+
+    @Test func setextHeadingsTablesAndReferenceLinksAreNotRecognized() throws {
+        #expect(try tokens("Title\n===") == [])
+        #expect(try tokens("Title\n---") == [])
+        #expect(try tokens("| a | b |\n| --- | --- |\n|---|:-:|") == [])
+        let reference = "[a][b] と [b]\n\n[b]: https://example.com"
+        #expect(try tokens(reference) == [token(.url, "https://example.com", in: reference)])
+    }
+
     @Test func lineSeparatorsOtherThanLineFeedStartLines() throws {
         #expect(try merged("a\u{2028}# h\u{2029}> q\u{0C}- x") == [
             FlatToken(kind: .heading(level: 1), range: 2..<5), FlatToken(kind: .blockquote, range: 6..<9),
@@ -188,6 +304,9 @@ func merge(_ tokens: [FlatToken]) -> [FlatToken] {
         #expect(MarkdownTokenKind(kind: "heading", modifiers: ["level7"]) == nil)
         #expect(MarkdownTokenKind(kind: "heading", modifiers: []) == nil)
         #expect(MarkdownTokenKind(kind: "strong", modifiers: ["level1"]) == nil)
+        #expect(MarkdownTokenKind(kind: "taskMarker", modifiers: []) == .taskMarker)
+        #expect(MarkdownTokenKind(kind: "thematicBreak", modifiers: []) == .thematicBreak)
+        #expect(MarkdownTokenKind(kind: "thematicBreak", modifiers: ["level1"]) == nil)
         #expect(MarkdownTokenKind(kind: "keyword", modifiers: []) == nil)
     }
 
@@ -306,7 +425,8 @@ func merge(_ tokens: [FlatToken]) -> [FlatToken] {
                       "[", "]", "(", ")", "](", "<", ">", "<a:", "<https:", "\\", "\"", "'", "a", "あ", "😀", "\n", "\n",
                       "\r\n", "\r", "\u{2028}", "\u{2029}", "\u{0B}", "\u{0C}", "\u{85}", "\u{3000}", "_", "~", "~~", "~~~", "````",
                       "*a*", "**b**", "`c`", "[d](e)", "](f)", "<g:h>", "[*", "*](f)", "``",
-                      "https://", "http://a.b/", "https://c.d/(e)", "(https://f.g", "<https://h.i>", "x.y", "@"]
+                      "https://", "http://a.b/", "https://c.d/(e)", "(https://f.g", "<https://h.i>", "x.y", "@",
+                      "-", "---", "___", "- - -", "[ ] ", "[x] ", "[X] ", "- [ ] ", ">>", "> # ", "> - [x] "]
         let breaks: Set<UInt16> = [0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029]
         let tokenizer = MarkdownTokenizer()
         var generator = SplitMix(seed: 0x5EED)

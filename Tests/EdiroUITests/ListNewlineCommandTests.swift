@@ -223,6 +223,29 @@ extension AppKitTests {
       #expect(enterAtEnd(of: "```\nx\n```\n- a").text == "```\nx\n```\n- a\n- ")
     }
 
+    @Test func 区切り線の行ではふつうに改行する() {
+      #expect(enterAtEnd(of: "- - -").text == "- - -\n")
+      #expect(enterAtEnd(of: "  * * *").text == "  * * *\n  ")
+      // 戻った先の深さの区切り線の行もリスト行として扱わない。
+      #expect(enterAtEnd(of: "* * *\n    1. ").text == "* * *\n1. ")
+    }
+
+    @Test func 区切り線の行かは選択を消した後の行で決める() {
+      func enter(in text: String, selecting range: NSRange) -> String {
+        let (view, _) = makeEditor(text: text)
+        view.select([range], primary: 0)
+        self.enter(view)
+        return view.text
+      }
+      #expect(enter(in: "- - - a", selecting: NSRange(location: 5, length: 2)) == "- - -\n")
+      #expect(enter(in: "- - -\nfoo", selecting: NSRange(location: 2, length: 4)) == "- \n- foo")
+      // 選択を消すと空の項目になるなら 1 段戻る (字下げがなければマーカーごと消す)。
+      #expect(enter(in: "- - -", selecting: NSRange(location: 2, length: 3)) == "")
+      // 行の途中のキャレットでも、キャレットより前でなく行全体で決める。
+      #expect(enter(in: "* * *", selecting: NSRange(location: 3, length: 0)) == "* *\n *")
+      #expect(enter(in: "- - -", selecting: NSRange(location: 3, length: 0)) == "- -\n -")
+    }
+
     // 記号の直後のフェンスで開いたコードブロックの中に入れたマーカーは、リストのキーで消せない。
     @Test(arguments: [
       ("- ```js", "- ```js\n  "), ("1. ~~~", "1. ~~~\n   "), ("  -\t```", "  -\t```\n   \t"),

@@ -151,6 +151,21 @@ extension AppKitTests {
       }
     }
 
+    /// `>` が 2.2 万並ぶ行への打鍵。入れ子の引用ごとに、行の残りを覆うトークンができる。
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["EDIRO_BENCHMARK"] == "1"))
+    func measureNestedQuotes() throws {
+      let state = makeState()
+      let attributer = MarkdownAttributer(theme: state.theme, preferences: state.preferences)
+      let line = String(repeating: ">", count: 22000) + " 引用の*斜体*"
+      let editing = try Editing(text: line, attributer: attributer)
+      defer { editing.observation?.cancel() }
+      let typing = try editing.measure(at: Position(0, 11000), ">")
+      #expect(typing.lines == 1)
+      print(
+        "BENCH nestedQuotes utf16=\((line as NSString).length) typingMedianMs=\(median(typing.times)) typingMaxMs=\(typing.times.max()!)"
+      )
+    }
+
     private static func links(_: Int) -> String {
       "# Heading\n本文と**太字**と*斜体*。\n> 引用文です。\n- item [link](https://example.com)\n`code`\n\n"
     }

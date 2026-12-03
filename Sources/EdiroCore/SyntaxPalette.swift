@@ -65,10 +65,12 @@ public struct SyntaxPalette: Sendable {
       return SyntaxStyle(color: code, monospaced: true)
     case .link:
       return SyntaxStyle(color: accent)
-    case .listMarker:
+    case .listMarker, .taskMarker:
       return SyntaxStyle(color: accent, bold: true)
     case .blockquote:
       return SyntaxStyle(color: muted, italic: true)
+    case .thematicBreak:
+      return SyntaxStyle(color: muted)
     case .url:
       return SyntaxStyle(underline: true)
     }

@@ -154,6 +154,11 @@ extension AppKitTests {
       #expect(backspace("```\nx\n```\n- a", at: 12).text == "```\nx\n```\na")
     }
 
+    @Test func 区切り線の行はリスト行として扱わない() {
+      #expect(backspace("- - -", at: 2).text == "-- -")
+      #expect(backspace("  * * *", at: 4).text == "  ** *")
+    }
+
     // CR と CRLF は、エディタの本文 (Document) が LF に揃えるので本文に残らない。
     @Test(arguments: ["\u{2029}", "\u{2028}", "\u{0C}", "\u{85}"])
     func 改行以外の行の区切りも表示と同じく行を分ける(separator: String) {

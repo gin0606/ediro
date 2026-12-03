@@ -10,14 +10,18 @@ public enum MarkdownTokenKind: Hashable, Sendable {
     case codeBlock
     case link
     case listMarker
+    /// The `[ ]` or `[x]` of a task list item, after its list marker.
+    case taskMarker
     case blockquote
+    case thematicBreak
     /// An http or https URL that can be opened: a link destination, the inside of an
     /// autolink, or a URL written in plain text.
     case url
 
     /// Every kind, headings of each level included.
     public static let allCases: [MarkdownTokenKind] =
-        (1...6).map { .heading(level: $0) } + [.strong, .emphasis, .inlineCode, .codeBlock, .link, .listMarker, .blockquote, .url]
+        (1...6).map { .heading(level: $0) } + [.strong, .emphasis, .inlineCode, .codeBlock, .link, .listMarker, .taskMarker,
+                                               .blockquote, .thematicBreak, .url]
 
     /// The kind string of a `HighlightToken` or `LineToken`.
     public var kind: String {
@@ -29,7 +33,9 @@ public enum MarkdownTokenKind: Hashable, Sendable {
         case .codeBlock: "codeBlock"
         case .link: "link"
         case .listMarker: "listMarker"
+        case .taskMarker: "taskMarker"
         case .blockquote: "blockquote"
+        case .thematicBreak: "thematicBreak"
         case .url: "url"
         }
     }
@@ -50,7 +56,9 @@ public enum MarkdownTokenKind: Hashable, Sendable {
         case "codeBlock": self = .codeBlock
         case "link": self = .link
         case "listMarker": self = .listMarker
+        case "taskMarker": self = .taskMarker
         case "blockquote": self = .blockquote
+        case "thematicBreak": self = .thematicBreak
         case "url": self = .url
         default: return nil
         }
@@ -77,10 +85,25 @@ public enum MarkdownTokenKind: Hashable, Sendable {
 /// its fence only, and the rest of that line is tokenized as usual. Lines indented by four
 /// spaces without a fence are not code.
 ///
-/// Outside code blocks a line has at most one line-start construct: a heading or a
-/// blockquote, whose token covers the whole line, or a list marker. The text after its
-/// marker, unless a fence opens a block there, or the whole line without one, holds inline
-/// constructs, which never span lines.
+/// Outside code blocks a line starts with at most one line-start construct: a heading, a
+/// blockquote or a thematic break, whose token covers the whole line, or a list marker. A
+/// blockquote holds more of them after its `>`, as below.
+///
+/// - A heading's `#`s start the line.
+/// - A thematic break is a line of three or more of one of `-`, `*` and `_` and blanks
+///   only, as `***` or `- - -`. It comes before a list marker, so `- - -` is no list item.
+///   Right after a paragraph line, a single run of hyphens such as `---` is none, as
+///   CommonMark makes it the underline of a heading, which is not recognized. A paragraph
+///   line is a line that is not blank and is neither a fence's nor a code block's and holds
+///   none of these constructs; whether the line before is one is part of the state.
+/// - `[ ]` or `[x]` right after a list marker, followed by a blank, is a task list item's
+///   `taskMarker`, unless the marker's number has digits other than ASCII ones.
+/// - After a blockquote's `>` comes a heading, a list marker with a task marker after it,
+///   or a nested blockquote holding the same, each token starting at its marker. A thematic
+///   break or a fence is not recognized there.
+///
+/// The text after the markers, unless a fence opens a block there, or the whole line
+/// without one, holds inline constructs, which never span lines.
 /// They are recognized in CommonMark's order of precedence:
 ///
 /// 1. A backslash before ASCII punctuation makes that character literal.
@@ -123,7 +146,11 @@ public enum MarkdownTokenKind: Hashable, Sendable {
 /// enclosing token before the tokens inside it.
 public struct MarkdownTokenizer: LineTokenizer {
     public enum State: Hashable, Sendable {
+        /// Outside code blocks, after a line other than a paragraph line.
         case text
+        /// Outside code blocks, right after a paragraph line, where `---` is no thematic
+        /// break.
+        case paragraph
         /// Inside a fenced code block, which a fence of the same marker at least `length`
         /// characters long closes.
         case codeBlock(marker: FenceMarker, length: Int)
@@ -149,7 +176,8 @@ public struct MarkdownTokenizer: LineTokenizer {
             if length > 0, units[length - 1] == carriageReturn { length -= 1 }
         }
         var scanner = Scanner(units: units, length: length, detector: detector)
-        // Scans each line as it would be in the other state, for its URLs only.
+        // Scans each line as it would be in the other state, for its URLs only. Whether the
+        // line before is a paragraph line changes only lines of hyphens, which hold no URL.
         var other = Scanner(units: units, length: length, detector: detector)
         var state = state
         var start = 0
@@ -158,12 +186,16 @@ public struct MarkdownTokenizer: LineTokenizer {
             let breakEnd = end < length ? end + 1 : units.count
             let fence = scanner.fence(in: start..<end)
             switch (state, fence) {
-            case (.text, let fence?) where scanner.opens(fence, before: end):
+            case (.text, let fence?) where scanner.opens(fence, before: end),
+                 (.paragraph, let fence?) where scanner.opens(fence, before: end):
                 if breakEnd > start { scanner.add(start..<breakEnd, .codeBlock) }
                 other.inline(fence.end..<end)
                 state = .codeBlock(marker: fence.marker, length: fence.length)
-            case (.text, let fence):
-                if let (codeStart, fence) = scanner.text(start..<end) {
+            case (.text, let fence), (.paragraph, let fence):
+                switch scanner.text(start..<end, afterParagraph: state == .paragraph) {
+                case .paragraph: state = .paragraph
+                case .other: state = .text
+                case .fence(let codeStart, let fence):
                     scanner.add(codeStart..<breakEnd, .codeBlock)
                     state = .codeBlock(marker: fence.marker, length: fence.length)
                 }
@@ -174,13 +206,13 @@ public struct MarkdownTokenizer: LineTokenizer {
                 scanner.inline(fence.end..<end)
                 state = .text
                 // In text the line is text when its fence cannot open a block.
-                if !scanner.opens(fence, before: end) { other.text(start..<end) }
+                if !scanner.opens(fence, before: end) { other.text(start..<end, afterParagraph: false) }
             case (.codeBlock, let fence):
                 if breakEnd > start { scanner.add(start..<breakEnd, .codeBlock) }
                 // In another code block a fence would close it; in text it opens one, or the
                 // line is text when it cannot.
                 if let fence { other.inline(fence.end..<end) }
-                if fence.map({ !scanner.opens($0, before: end) }) ?? true { other.text(start..<end) }
+                if fence.map({ !scanner.opens($0, before: end) }) ?? true { other.text(start..<end, afterParagraph: false) }
             }
             guard end < length else { break }
             start = end + 1
@@ -194,6 +226,9 @@ private let carriageReturn: UInt16 = 0x0D
 private let backtick: UInt16 = 0x60
 private let tilde: UInt16 = 0x7E
 private let asterisk: UInt16 = 0x2A
+private let hyphen: UInt16 = 0x2D
+private let underscore: UInt16 = 0x5F
+private let greaterThan: UInt16 = 0x3E
 private let backslash: UInt16 = 0x5C
 private let space: UInt16 = 0x20
 private let tab: UInt16 = 0x09
@@ -227,7 +262,32 @@ private func autolinkEnd(in units: [UInt16], from start: Int, before end: Int) -
     return nil
 }
 
+/// Whether `line` of `units` is a thematic break: three or more of one of `-`, `*` and `_`,
+/// with blanks allowed before, between and after them. Right after a paragraph line, a
+/// single run of hyphens is none, as CommonMark makes it the underline of a heading.
+private func isThematicBreak(_ units: [UInt16], _ line: Range<Int>, afterParagraph: Bool) -> Bool {
+    let blanks = units[line].prefix { $0 == space || $0 == tab }.count
+    let first = line.lowerBound + blanks
+    guard first < line.upperBound else { return false }
+    let mark = units[first]
+    guard mark == hyphen || mark == asterisk || mark == underscore,
+          units[first..<line.upperBound].allSatisfy({ $0 == mark || $0 == space || $0 == tab }) else { return false }
+    var last = line.upperBound - 1
+    while units[last] != mark { last -= 1 }
+    let marks = units[first...last]
+    guard marks.count(where: { $0 == mark }) >= 3 else { return false }
+    return !(afterParagraph && mark == hyphen && marks.allSatisfy { $0 == mark })
+}
+
 extension MarkdownTokenizer {
+    /// Whether `line`, a line without its line break, is a thematic break outside code
+    /// blocks and blockquotes, by the rule its tokens follow. The line before is taken to be
+    /// no paragraph line, which matters only for a single run of hyphens such as `---`.
+    public static func isThematicBreak(_ line: some StringProtocol) -> Bool {
+        let units = Array(line.utf16)
+        return EditorMarkdown.isThematicBreak(units, 0..<units.count, afterParagraph: false)
+    }
+
     /// The address a `url` token stands for, from the token at `range` of `line`, a line
     /// without its line break. `inLinkDestination` tells whether a `link` token encloses
     /// the token.
@@ -342,33 +402,96 @@ private struct Scanner {
         fence.marker == .tilde || !units[fence.end..<end].contains(backtick)
     }
 
-    /// One line of text, `line` excluding its line break. When a fence follows its list
-    /// marker, returns where the fence starts and the fence, and leaves the code block's token
-    /// to the caller.
+    /// What a line of text is, as the line after it sees it.
+    enum TextLine {
+        /// A line that is none of the others: not blank, and without a heading, a
+        /// blockquote, a thematic break or a list marker.
+        case paragraph
+        case other
+        /// A list item whose marker a fence follows, which opens a block starting at `start`.
+        case fence(start: Int, Fence)
+    }
+
+    /// One line of text, `line` excluding its line break. `afterParagraph` tells whether the
+    /// line before is a paragraph line. When a fence follows the line's list marker, leaves
+    /// the code block's token to the caller.
     @discardableResult
-    mutating func text(_ line: Range<Int>) -> (start: Int, fence: Fence)? {
+    mutating func text(_ line: Range<Int>, afterParagraph: Bool) -> TextLine {
         let start = line.lowerBound, end = line.upperBound
-        var hashes = start
-        while hashes < end, units[hashes] == 0x23 { hashes += 1 }
-        if (1...6).contains(hashes - start), isBlank(hashes, before: end) {
+        if let hashes = headingMarkerEnd(at: start, before: end) {
             add(line, .heading(level: hashes - start))
             inline(hashes..<end)
-            return nil
+            return .other
         }
-        let quote = skipBlanks(from: start, before: end)
-        if quote < end, units[quote] == 0x3E {
+        let first = skipBlanks(from: start, before: end)
+        guard first < end else { return .other }
+        if units[first] == greaterThan {
             add(line, .blockquote)
-            inline((quote + 1)..<end)
-            return nil
+            quoted((first + 1)..<end)
+            return .other
+        }
+        if isThematicBreak(units, line, afterParagraph: afterParagraph) {
+            add(line, .thematicBreak)
+            return .other
         }
         if let marker = listMarkerEnd(in: line) {
             add(start..<marker, .listMarker)
-            if let fence = fence(in: marker..<end), opens(fence, before: end) { return (marker, fence) }
-            inline(marker..<end)
-            return nil
+            if let fence = fence(in: marker..<end), opens(fence, before: end) { return .fence(start: marker, fence) }
+            inline(taskMarkerEnd(at: marker, after: first, before: end)..<end)
+            return .other
         }
         inline(line)
-        return nil
+        return .paragraph
+    }
+
+    /// The text of a blockquote after its `>`: a heading, a list marker with a task marker
+    /// after it, or a nested blockquote holding the same, then inline constructs. A thematic
+    /// break or a fence is not recognized there, so a line of one is text. The token of each
+    /// construct starts at its marker.
+    private mutating func quoted(_ span: Range<Int>) {
+        let end = span.upperBound
+        var content = span.lowerBound
+        var first = skipBlanks(from: content, before: end)
+        // A loop rather than recursion, as a line may hold thousands of `>`.
+        while first < end, units[first] == greaterThan {
+            add(first..<end, .blockquote)
+            content = first + 1
+            first = skipBlanks(from: content, before: end)
+        }
+        if let hashes = headingMarkerEnd(at: first, before: end) {
+            add(first..<end, .heading(level: hashes - first))
+            inline(hashes..<end)
+        } else if !isThematicBreak(units, content..<end, afterParagraph: false), let marker = listMarkerEnd(in: content..<end) {
+            add(first..<marker, .listMarker)
+            inline(taskMarkerEnd(at: marker, after: first, before: end)..<end)
+        } else {
+            inline(content..<end)
+        }
+    }
+
+    /// The end of the `#`s of a heading's marker at `start`: one to six of them, then a blank.
+    private func headingMarkerEnd(at start: Int, before end: Int) -> Int? {
+        var hashes = start
+        while hashes < end, units[hashes] == 0x23 { hashes += 1 }
+        return (1...6).contains(hashes - start) && isBlank(hashes, before: end) ? hashes : nil
+    }
+
+    /// Where the text of a list item starts when its marker, starting at `marker`, ends with
+    /// its blanks at `start`: after the `[ ]` or `[x]` of a task list item, which a blank must
+    /// follow, or at `start` without one. Adds the `taskMarker` token.
+    ///
+    /// The item is read as the app's list keys read it, so that outside blockquotes Enter
+    /// continues every task list item styled as one: an ordered marker's number must be ASCII
+    /// digits, although other decimal digits make a `listMarker`.
+    private mutating func taskMarkerEnd(at start: Int, after marker: Int, before end: Int) -> Int {
+        guard start + 3 < end, units[start] == 0x5B, units[start + 1] == space || units[start + 1] == 0x78,
+              units[start + 2] == 0x5D, isBlank(start + 3, before: end) else { return start }
+        if !(units[marker] == hyphen || units[marker] == asterisk || units[marker] == 0x2B) {
+            let digits = units[marker...].prefix { (0x30...0x39).contains($0) }.count
+            guard units[marker + digits] == 0x2E else { return start }
+        }
+        add(start..<(start + 3), .taskMarker)
+        return start + 3
     }
 
     /// The end of a list marker with the blanks after it at the start of `line`.

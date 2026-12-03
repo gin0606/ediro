@@ -120,6 +120,59 @@ extension AppKitTests {
       #expect(strong.font == boldItalic && strong.font != quote.font)
     }
 
+    @Test func 引用の中の見出しとリストの記号は引用の見た目を引き継ぐ() throws {
+      let palette = SyntaxPalette(theme: .fallback)
+      let resolver = FontResolver(preferences: .default)
+
+      let heading = try styled("> # 見出し", at: "# ")
+      let scale = palette.style(for: .heading(level: 1)).scale
+      #expect(heading.font == resolver.resolve(for: SyntaxStyle(bold: true, italic: true, scale: scale)).font)
+      #expect(heading.color == palette.style(for: .heading(level: 1)).color?.nsColor)
+
+      let markerFont = resolver.resolve(for: SyntaxStyle(bold: true, italic: true)).font
+      let markerColor = palette.style(for: .listMarker).color?.nsColor
+      for (text, marker) in [("> - 項目", "- "), ("> 1. [x] 項目", "1. "), ("> 1. [x] 項目", "[x]")] {
+        let styled = try styled(text, at: marker)
+        #expect(styled.font == markerFont && styled.color == markerColor, "\(text) \(marker)")
+      }
+
+      // 入れ子の引用は、外側の引用と同じ見た目になる。
+      let nested = highlighted(">> 引用の*斜体*")
+      let single = highlighted("> 引用の*斜体*")
+      for offset in 0..<single.length {
+        let expected = single.attributes(at: offset, effectiveRange: nil)
+        let actual = nested.attributes(at: offset + 1, effectiveRange: nil)
+        #expect(NSDictionary(dictionary: actual).isEqual(to: expected), "\(offset)")
+      }
+    }
+
+    @Test func チェックボックスはリストの記号と同じ見た目で項目の文は変えない() {
+      let body = highlighted("abc").attributes(at: 0, effectiveRange: nil)
+      for text in ["- [ ] abc", "- [x] abc"] {
+        let storage = highlighted(text)
+        let marker = storage.attributes(at: 0, effectiveRange: nil)
+        for location in 2..<5 {
+          let box = storage.attributes(at: location, effectiveRange: nil)
+          #expect(NSDictionary(dictionary: box).isEqual(to: marker), "\(text) \(location)")
+        }
+        let item = storage.attributes(at: (text as NSString).range(of: "abc").location, effectiveRange: nil)
+        #expect(NSDictionary(dictionary: item).isEqual(to: body), "\(text)")
+      }
+    }
+
+    @Test func 区切り線は引用と同じ灰色になる() throws {
+      let quote = SyntaxPalette(theme: .fallback).style(for: .blockquote).color?.nsColor
+      for (text, line) in [("本文\n\n---", "---"), ("* * *", "* * *"), ("- - -", "- - -"), ("___", "___")] {
+        let storage = highlighted(text)
+        let range = (text as NSString).range(of: line)
+        var effective = NSRange()
+        let color = storage.attribute(
+          .foregroundColor, at: range.location, longestEffectiveRange: &effective, in: range)
+        #expect(effective == range, "\(text)")
+        #expect(color as? NSColor == quote, "\(text)")
+      }
+    }
+
     @Test func 入れ子の記法は直近の外側の見た目を引き継ぐ() throws {
       let palette = SyntaxPalette(theme: .fallback)
       let linkColor = palette.style(for: .link).color?.nsColor

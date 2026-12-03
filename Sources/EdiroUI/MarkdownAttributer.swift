@@ -51,9 +51,14 @@ public struct MarkdownAttributer {
           let offsets = try? snapshot.offsets(in: token.range)
         else { continue }
         while let last = enclosing.last, last.end <= offsets.lowerBound { enclosing.removeLast() }
-        let style = palette.style(for: kind).inside(enclosing.last?.style ?? SyntaxStyle())
+        let outer = enclosing.last?.style ?? SyntaxStyle()
+        let style = palette.style(for: kind).inside(outer)
         enclosing.append((offsets.upperBound, style))
-        storage.setAttributes(attributes.resolve(style), range: NSRange(offsets))
+        // 外側と同じ見た目 (入れ子の引用など) は、外側を当てた範囲なので当て直さない。数千の `>` が
+        // 並ぶ行でも、入れ子ごとに行の残りを当て直さないため。
+        if style != outer {
+          storage.setAttributes(attributes.resolve(style), range: NSRange(offsets))
+        }
       }
     }
     storage.endEditing()

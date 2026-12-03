@@ -8,7 +8,8 @@ import EditorMarkdown
 /// 次のどれかに当たる選択は、行単位の操作になる。
 ///
 /// - 選択が改行を含む。対象は選択が掛かっている全行。ただし選択の終わりが行頭にある行は含めない
-/// - リスト行 (コードブロックの外) にキャレットか 1 行の中の選択がある。対象はその行
+/// - リスト行 (コードブロックの中の行と区切り線の行を除く) にキャレットか 1 行の中の選択がある。
+///   対象はその行
 /// - Shift+Tab。上のどちらでもなければ、キャレットのある行が対象
 ///
 /// 同じ行が複数の選択の対象になっても、行への操作は 1 回だけ当てる。行単位の操作は、それだけで
@@ -17,14 +18,22 @@ import EditorMarkdown
 /// 行は `EditorLayout.hardLineRange(containing:)` の範囲。エンジンの行は LF でしか区切らないが、
 /// 表示と同じく U+2029 や改ページなどでも区切る。
 extension EditorView {
-  /// `line` (`layout.hardLineRange(containing:)` の範囲) がコードブロックの外のリスト行なら、
-  /// その項目。
+  /// `line` (`layout.hardLineRange(containing:)` の範囲) がリスト行なら、その項目。
+  /// コードブロックの中の行と区切り線の行は除く。
   func listLine(in line: NSRange) -> ListLine? {
     let text = layout.storage.mutableString.substring(with: line)
-    guard let item = ListLine(text), !isInCodeBlock(lineStartingAt: line.location) else {
+    guard let item = ListLine(text), !excludesListLine(text, startingAt: line.location) else {
       return nil
     }
     return item
+  }
+
+  /// `start` から始まる行の文字 `text` が、`ListLine` の形でもリスト行として扱わない行か。コード
+  /// ブロックの中の行 (`isInCodeBlock(lineStartingAt:)`) と、区切り線の行 (`- - -` など) が当たる。
+  /// 区切り線かは、エンジンのトークンと同じ規則で `text` から決める。Enter が、選択を消した後の
+  /// 行で決められるようにするため。
+  func excludesListLine(_ text: String, startingAt start: Int) -> Bool {
+    MarkdownTokenizer.isThematicBreak(text) || isInCodeBlock(lineStartingAt: start)
   }
 
   /// `start` から始まる行がコードブロックの中にあるか。フェンスの内側の行は、行頭からエンジンの

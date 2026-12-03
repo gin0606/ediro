@@ -26,6 +26,8 @@ import EditorMarkdown
 ///
 /// どの選択も Enter を押す前の本文で決める。
 ///
+/// リスト行は、Tab と同じくコードブロックの中の行と区切り線の行 (`- - -` など) を除く。
+///
 /// 行は Tab と Shift+Tab と同じく `EditorLayout.hardLineRange(containing:)` の範囲。
 extension EditorView {
   /// 1 つの選択への Enter の変更。`range` を `text` で置き換え、入れた文字の後ろにキャレットを置く。
@@ -114,7 +116,7 @@ extension EditorView {
 
     let ns = line as NSString
     if let item = ListLine(line), caret >= item.contentStart,
-      !isInCodeBlock(lineStartingAt: first.location)
+      !excludesListLine(line, startingAt: first.location)
     {
       guard item.isEmpty else {
         if opensCodeBlock(before, after: item) {
@@ -154,7 +156,8 @@ extension EditorView {
     guard content.utf16.starts(with: "```".utf16) || content.utf16.starts(with: "~~~".utf16) else {
       return false
     }
-    return MarkdownTokenizer().tokenize(text, startingIn: .text).endState != .text
+    if case .codeBlock = MarkdownTokenizer().tokenize(text, startingIn: .text).endState { return true }
+    return false
   }
 
   /// 項目 `item` (行 `line`) のマーカーの直後から `end` までの文字。チェックボックスは未チェックにする。
@@ -171,8 +174,9 @@ extension EditorView {
 
   /// 空の項目を字上げして字下げの幅が `width` になったときのマーカー。行 `line` より上の行を
   /// 近い順に見て、空行 (空白だけの行を含む) と `width` より深い行を飛ばし、最初に幅が `width`
-  /// の行がリスト行ならその次のマーカーにする。その行がリスト行でない (コードブロックの中の行を
-  /// 含む)、`width` より浅い行に先に当たる、または文書の先頭に達したら `original` のまま。
+  /// の行がリスト行ならその次のマーカーにする。その行がリスト行でない (コードブロックの中の行と
+  /// 区切り線の行を含む)、`width` より浅い行に先に当たる、または文書の先頭に達したら `original` の
+  /// まま。
   private func returnedMarker(width: Int, above line: NSRange, original: ListLine.Marker)
     -> ListLine.Marker
   {
@@ -185,7 +189,7 @@ extension EditorView {
       let lineWidth = indentUnit.width(of: text)
       if lineWidth > width { continue }
       guard lineWidth == width, let item = ListLine(text),
-        !isInCodeBlock(lineStartingAt: current.location)
+        !excludesListLine(text, startingAt: current.location)
       else { break }
       return item.marker.next
     }
