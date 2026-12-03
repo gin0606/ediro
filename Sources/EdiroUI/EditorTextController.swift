@@ -12,7 +12,7 @@ public final class EditorTextController: NSObject {
   private var preferences: Preferences
   private var attributer: MarkdownAttributer
 
-  public init(state: AppState) {
+  init(state: AppState, system: SystemServices) {
     self.state = state
     self.synchronizedText = state.text
     self.theme = state.theme
@@ -22,7 +22,7 @@ public final class EditorTextController: NSObject {
     scrollView = NSScrollView()
     scrollView.hasVerticalScroller = true
     scrollView.borderType = .noBorder
-    editorView = EditorView(text: state.text)
+    editorView = EditorView(text: state.text, system: system)
     editorView.autoresizingMask = [.width, .height]
     scrollView.documentView = editorView
     super.init()

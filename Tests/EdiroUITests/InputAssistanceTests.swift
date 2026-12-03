@@ -107,9 +107,9 @@ struct InputAssistanceTests {
       let view = EditorView(text: "hello")
       let range = NSRange(location: 0, length: 5)
       if action == "paste:" {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("world", forType: .string)
-        NSPasteboard.general.setString("", forType: EditorView.smartPasteType)
+        view.system.pasteboard.clearContents()
+        view.system.pasteboard.setString("world", forType: .string)
+        view.system.pasteboard.setString("", forType: EditorView.smartPasteType)
       }
       reference.textView.setSelectedRange(range)
       view.select([range], primary: 0)
@@ -117,8 +117,15 @@ struct InputAssistanceTests {
         reference.textView.insertText("hi", replacementRange: range)
         view.insertText("hi", replacementRange: range)
       } else {
+        if action == "cut:" { view.system.pasteboard.clearContents() }
         reference.textView.doCommand(by: NSSelectorFromString(action))
+        // 参照も、利用者のクリップボードではなくテスト用のクリップボードを読み書きする。
+        if action == "cut:" { #expect(view.system.pasteboard.string(forType: .string) == "hello") }
+        if action == "paste:" { #expect(reference.textView.string == "world") }
+        if action == "cut:" { view.system.pasteboard.clearContents() }
         view.doCommand(by: NSSelectorFromString(action))
+        if action == "cut:" { #expect(view.system.pasteboard.string(forType: .string) == "hello") }
+        if action == "paste:" { #expect(view.text == "world") }
       }
       let expected = reference.textView.undoManager?.undoActionName
       #expect(view.undoManager?.undoActionName == expected, "\(action)")

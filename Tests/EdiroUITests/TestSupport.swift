@@ -115,3 +115,39 @@ func underlinedRanges(_ storage: NSAttributedString) -> [NSRange] {
     try Test.cancel("文法チェッカーが前提の範囲で誤りを返さない環境なので、文法の印を確かめられない")
   }
 }
+
+/// テスト用のクリップボード。名前付きのペーストボードはマシン全体で共有されるので、名前を
+/// プロセスごとに変えて、同時に走る別のテストと分ける。ペーストボードはプロセスが終わっても
+/// ログアウトまで残るが、中身はテストが書いた文字列だけ。終了時フックは Swift ランタイムの
+/// 後片付けと順序が競合するため使わない (`TestArtifacts` と同じ)。
+private let testPasteboard = NSPasteboard(
+  name: NSPasteboard.Name("me.gin0606.ediro.tests.\(ProcessInfo.processInfo.processIdentifier)"))
+
+extension SystemServices {
+  /// 利用者のクリップボード、警告音、ブラウザ、画面に触れない代わり。テストは開発者が作業
+  /// している環境で走るので、コピーした内容を書き換えたり、音を鳴らしたり、ウィンドウを前面に
+  /// 出したりすると作業を遮る。
+  static var testing: Self {
+    Self(
+      pasteboard: testPasteboard,
+      beep: {},
+      open: { url in
+        Issue.record("テストが URL を開こうとした: \(url)")
+        return false
+      },
+      present: { _ in },
+      hideApp: {})
+  }
+}
+
+extension EditorView {
+  convenience init(text: String) { self.init(text: text, system: .testing) }
+}
+
+extension EditorTextController {
+  convenience init(state: AppState) { self.init(state: state, system: .testing) }
+}
+
+extension MainWindowController {
+  convenience init(state: AppState) { self.init(state: state, system: .testing) }
+}

@@ -129,7 +129,7 @@ extension EditorView: NSChangeSpelling, NSIgnoreMisspelledWords {
   @objc func replaceTextInSelection(_ sender: Any?) { replaceInSelection(.replacement) }
 
   private func replaceInSelection(_ type: NSTextCheckingResult.CheckingType) {
-    guard !hasMarkedText() else { return NSSound.beep() }
+    guard !hasMarkedText() else { return system.beep() }
     let text = self.text
     let tag = textChecker.controller.spellCheckerDocumentTag
     let ranges = session.selections.map { nsRange(of: $0.range) }.filter { $0.length > 0 }

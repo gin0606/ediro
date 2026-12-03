@@ -15,7 +15,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     let state = AppState(documentStore: store)
-    let controller = MainWindowController(state: state)
+    let controller = MainWindowController(state: state, system: .system)
     self.state = state
     self.windowController = controller
 

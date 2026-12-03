@@ -36,11 +36,11 @@ extension AppKitTests {
       retainedEditors.append((window, controller))
       let view = controller.editorView
       var opened: [URL] = []
-      view.links.open = {
+      view.system.open = {
         opened.append($0)
         return true
       }
-      view.links.beep = { Issue.record("警告音が鳴った") }
+      view.system.beep = { Issue.record("警告音が鳴った") }
       return (window, view, { opened })
     }
 
@@ -211,11 +211,11 @@ extension AppKitTests {
         defer { window.close() }
         var opened: [URL] = []
         var beeps = 0
-        view.links.open = {
+        view.system.open = {
           opened.append($0)
           return opens
         }
-        view.links.beep = { beeps += 1 }
+        view.system.beep = { beeps += 1 }
         view.select([caret(1)], primary: 0)
         try click(view, at: try point(at: 10, in: view), in: window)
         #expect(opened.map(\.absoluteString) == expected, "\(text)")

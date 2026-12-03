@@ -68,6 +68,8 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
   var dragAndDrop = DragAndDropState()
   /// Cmd+クリックで開く URL と、そのツールチップ。
   var links = LinkState()
+  /// クリップボード、警告音、URL を開く先。
+  var system: SystemServices
   let inputAssistance = InputAssistanceState()
   /// Tab と Shift+Tab で足し引きする字下げの 1 段。設定から EditorTextController が渡す。
   var indentUnit = Preferences.default.indentUnit
@@ -78,7 +80,8 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
     NSAccessibility.post(element: $0, notification: $1)
   }
 
-  init(text: String) {
+  init(text: String, system: SystemServices) {
+    self.system = system
     document = Self.makeDocument(text)
     session = try! EditorSession(document: document)
     super.init(frame: .zero)
@@ -438,7 +441,7 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
       try operation()
       return true
     } catch {
-      NSSound.beep()
+      system.beep()
       return false
     }
   }
@@ -991,7 +994,7 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
   /// 各選択に入れる。
   override func yank(_ sender: Any?) {
     let killed = killBuffer.filter { !$0.isEmpty }
-    guard !killed.isEmpty else { return NSSound.beep() }
+    guard !killed.isEmpty else { return system.beep() }
     let texts =
       killBuffer.count == session.selections.count
       ? killBuffer
@@ -1009,7 +1012,7 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
   private func markPairs() -> [(selection: NSRange, mark: NSRange)]? {
     guard !marks.isEmpty else { return nil }
     guard marks.count == session.selections.count else {
-      NSSound.beep()
+      system.beep()
       return nil
     }
     let string = layout.storage.mutableString
@@ -1165,7 +1168,7 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
   /// 書式を付けずに本文だけを載せる。チャットへ貼ったときに装飾が付いてこない。
   /// 複数の選択は改行で繋ぐ。
   @objc func copy(_ sender: Any?) {
-    writeSelection(to: .general)
+    writeSelection(to: system.pasteboard)
   }
 
   func writeSelection(to pasteboard: NSPasteboard) {
@@ -1178,15 +1181,15 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
 
   @objc func cut(_ sender: Any?) {
     // 変換中は消せないので、クリップボードも書き換えない。
-    guard !hasMarkedText(), !selectedTexts.isEmpty else { return NSSound.beep() }
-    writeSelection(to: .general)
+    guard !hasMarkedText(), !selectedTexts.isEmpty else { return system.beep() }
+    writeSelection(to: system.pasteboard)
     withUndoName(standardUndoName(for: .cut)) {
       if !smartDeleteSelection() { perform { try session.type("") } }
     }
   }
 
   @objc func paste(_ sender: Any?) {
-    paste(from: .general)
+    paste(from: system.pasteboard)
   }
 
   /// 行数とキャレットの数が揃っていれば、一行ずつ各キャレットに配る。文字列の型が無ければ、
@@ -1236,7 +1239,7 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
     case #selector(cut(_:)), #selector(delete(_:)):
       return !hasMarkedText() && session.selections.contains { !$0.isEmpty }
     case #selector(paste(_:)), #selector(pasteAsPlainText(_:)):
-      return Self.canPaste(from: .general)
+      return Self.canPaste(from: system.pasteboard)
     case #selector(startSpeaking(_:)): return layout.storage.length > 0
     // 変換中の文字は、確定するまで変換も調べるも翻訳もしない。
     case #selector(uppercaseWord(_:)), #selector(lowercaseWord(_:)), #selector(capitalizeWord(_:)),
@@ -1260,20 +1263,20 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
       guard
         let word = layout.enclosingRange(
           of: offset(of: primary.head), granularity: .word), word.length > 0
-      else { return NSSound.beep() }
+      else { return system.beep() }
       ranges[session.primaryIndex] = word
       return select(ranges, primary: session.primaryIndex)
     }
     let snapshot = document.snapshot
     guard let query = try? snapshot.text(in: primary.range),
       let matches = try? snapshot.search(query)
-    else { return NSSound.beep() }
+    else { return system.beep() }
     let candidates = matches.map { nsRange(of: $0.range) }.filter { match in
       !ranges.contains { NSIntersectionRange($0, match).length > 0 || $0 == match }
     }
     let after = NSMaxRange(nsRange(of: primary.range))
     guard let next = candidates.first(where: { $0.location >= after }) ?? candidates.first else {
-      return NSSound.beep()
+      return system.beep()
     }
     select(ranges + [next], primary: ranges.count)
   }
@@ -1287,7 +1290,7 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
     guard let origin = up ? heads.min() : heads.max() else { return }
     let x = layout.caretRect(at: origin).minX
     let target = layout.verticalOffset(from: origin, up: up, x: x)
-    guard target != origin else { return NSSound.beep() }
+    guard target != origin else { return system.beep() }
     let ranges = session.selections.map { nsRange(of: $0.range) }
     select(ranges + [NSRange(location: target, length: 0)], primary: ranges.count)
   }
@@ -1396,7 +1399,7 @@ final class EditorView: NSView, NSTextInputClient, NSUserInterfaceValidations {
     if let pressed = links.pressed {
       links.pressed = nil
       links.openedInClickSequence = true
-      if !(pressed.url.map(links.open) ?? false) { links.beep() }
+      if !(pressed.url.map(system.open) ?? false) { system.beep() }
     }
     if let pressed = dragAndDrop.pressedOnSelection {
       dragAndDrop.pressedOnSelection = nil

@@ -99,7 +99,8 @@ extension AppKitTests {
     /// 項目を、AppKit の翻訳で変わらない値で一行ずつ表す。サブメニューは `submenu` の行の後に
     /// 字下げして並べる。題名は、このビューが組み立てる調べると翻訳の項目だけ入れる。共有の
     /// 項目は AppKit の共有の項目と同じ action なので `share` と書く。このビューが宛先の項目は、
-    /// 無効なら `disabled` を付ける。ペーストの有効・無効は汎用のペーストボードで変わるので見ない。
+    /// 無効なら `disabled` を付ける。ペーストの有効・無効は、ほかのテストが書いたテスト用の
+    /// クリップボードの中身で変わるので見ない。
     private func outline(_ menu: NSMenu, in view: EditorView, depth: Int = 0) -> [String] {
       let indent = String(repeating: "  ", count: depth)
       let share = NSSharingServicePicker(items: [""]).standardShareMenuItem.action

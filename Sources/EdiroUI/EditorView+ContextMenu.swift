@@ -422,7 +422,7 @@ extension EditorView: NSServicesMenuRequestor {
   /// 訳を出した後に本文が変わっていたら、範囲がどの文字を指すか分からないので置き換えない。
   func replaceTranslated(_ range: NSRange, version: Int, with translated: String) {
     guard version == textVersion, NSMaxRange(range) <= layout.storage.length else {
-      return NSSound.beep()
+      return system.beep()
     }
     let replacement = Replacement(range, Self.normalizingLineEndings(translated))
     replace([replacement], selecting: selections(after: [replacement]))
@@ -431,7 +431,7 @@ extension EditorView: NSServicesMenuRequestor {
   // MARK: - 書式なしのペースト
 
   /// 本文はもともと書式を持たないので、ペーストと同じ。
-  @objc func pasteAsPlainText(_ sender: Any?) { paste(from: .general) }
+  @objc func pasteAsPlainText(_ sender: Any?) { paste(from: system.pasteboard) }
 
   // MARK: - サービス
 

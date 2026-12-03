@@ -13,12 +13,14 @@ final class MainWindow: NSWindow {
 /// ウィンドウの生成と、SwiftUI 側では表現できない挙動を受け持つ。
 final class MainWindowController: NSObject, NSWindowDelegate {
   private let state: AppState
+  private let system: SystemServices
   let editor: EditorTextController
   let window: MainWindow
 
-  init(state: AppState) {
+  init(state: AppState, system: SystemServices) {
     self.state = state
-    self.editor = EditorTextController(state: state)
+    self.system = system
+    self.editor = EditorTextController(state: state, system: system)
     window = MainWindow(
       contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
       styleMask: WindowMetrics.styleMask,
@@ -41,8 +43,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
   }
 
   func show() {
-    window.makeKeyAndOrderFront(nil)
-    NSApp.activate()
+    system.present(window)
     focusEditor()
   }
 
@@ -59,7 +60,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
       state.isShowingPreferences = false
       return false
     }
-    NSApp.hide(nil)
+    system.hideApp()
     return false
   }
 

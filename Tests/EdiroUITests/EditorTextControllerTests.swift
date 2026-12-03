@@ -431,14 +431,59 @@ extension AppKitTests {
       #expect(view.text == "hel")
     }
 
+    /// 利用者のクリップボードではなく、作るときに渡したクリップボードを読み書きする。
+    @Test func コピーとカットとペーストは渡されたクリップボードを使う() {
+      // テスト用のクリップボード (`SystemServices.testing`) とは別のものを渡し、届くことを確かめる。
+      let board = NSPasteboard(
+        name: .init("me.gin0606.ediro.tests.\(ProcessInfo.processInfo.processIdentifier).passed"))
+      var system = SystemServices.testing
+      system.pasteboard = board
+      let controller = EditorTextController(state: makeState(text: "abc"), system: system)
+      retainedControllers.append(controller)
+      let view = controller.editorView
+      let paste = NSMenuItem(title: "", action: #selector(EditorView.paste(_:)), keyEquivalent: "")
+      board.clearContents()
+      #expect(!view.validateUserInterfaceItem(paste))
+
+      view.select([NSRange(location: 0, length: 3)], primary: 0)
+      view.copy(nil)
+      #expect(board.string(forType: .string) == "abc")
+      #expect(view.validateUserInterfaceItem(paste))
+
+      board.clearContents()
+      view.cut(nil)
+      #expect(board.string(forType: .string) == "abc")
+      #expect(view.text == "")
+
+      board.clearContents()
+      board.setString("xyz", forType: .string)
+      view.paste(nil)
+      #expect(view.text == "xyz")
+      view.pasteAsPlainText(nil)
+      #expect(view.text == "xyzxyz")
+    }
+
+    @Test func 受け付けない操作は渡された警告音を鳴らす() {
+      var beeps = 0
+      var system = SystemServices.testing
+      system.beep = { beeps += 1 }
+      let controller = EditorTextController(state: makeState(text: "abc"), system: system)
+      retainedControllers.append(controller)
+      let view = controller.editorView
+      // 切り取ったものが無いので貼り戻せない
+      view.yank(nil)
+      #expect(beeps == 1)
+      #expect(view.text == "abc")
+    }
+
     @Test func 変換中の切り取りはクリップボードも本文も変えない() {
       let (_, view, _) = makeEditor(text: "abc")
       view.select([caret(3)], primary: 0)
       view.setMarkedText("かな", selectedRange: NSRange(location: 0, length: 2), replacementRange: caret(NSNotFound))
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString("kept", forType: .string)
+      view.system.pasteboard.clearContents()
+      view.system.pasteboard.setString("kept", forType: .string)
       view.cut(nil)
-      #expect(NSPasteboard.general.string(forType: .string) == "kept")
+      #expect(view.system.pasteboard.string(forType: .string) == "kept")
       #expect(view.text == "abcかな" && view.hasMarkedText())
     }
 

@@ -1,5 +1,7 @@
 import AppKit
 
+@testable import EdiroUI
+
 /// 置き換え前のエディタと同じ設定の NSTextView。既定のテストは、引用符の形や取り消し名の
 /// ように結果がシステムの言語や設定で変わるものの期待値に、同じ操作をしたこれの結果を使う。
 /// NSTextView に合わせる義務は無く、振る舞いを変えるときは、これと比べているテストを直す。
@@ -13,15 +15,29 @@ import AppKit
 /// テストのプロセスはアプリとして起動していないので、このウィンドウはキーにならない。
 /// キーのウィンドウや起動済みのアプリを前提にする処理は、ここでは観測できないことがある。
 /// 使い終わったら `close()` で閉じる。
+///
+/// コピー・カット・ペーストは、利用者のクリップボードではなくテスト用のクリップボード
+/// (`SystemServices.testing.pasteboard`) を読み書きする。
 final class ReferenceTextView {
   private let window: NSWindow
   let textView: NSTextView
 
   init(text: String = "") {
-    let scrollView = NSTextView.scrollableTextView()
-    guard let textView = scrollView.documentView as? NSTextView else {
-      preconditionFailure("scrollableTextView() が NSTextView を返さなかった")
-    }
+    // `NSTextView.scrollableTextView()` と同じ組み方。クラスを差し替えるので自分で組む。
+    let scrollView = NSScrollView()
+    scrollView.hasVerticalScroller = true
+    scrollView.borderType = .noBorder
+    scrollView.drawsBackground = false
+    let textView = TestPasteboardTextView(frame: .zero)
+    textView.isVerticallyResizable = true
+    textView.isHorizontallyResizable = false
+    textView.usesRuler = false
+    textView.usesFontPanel = false
+    textView.autoresizingMask = [.width, .height]
+    textView.maxSize = NSSize(width: 0, height: 10_000_000)
+    textView.textContainer?.widthTracksTextView = true
+    textView.textContainer?.containerSize = NSSize(width: 0, height: 10_000_000)
+    scrollView.documentView = textView
     self.textView = textView
     textView.isRichText = false
     textView.allowsUndo = true
@@ -54,5 +70,28 @@ final class ReferenceTextView {
       try? await Task.sleep(for: .milliseconds(20))
     }
     try? await Task.sleep(for: .milliseconds(500))
+  }
+}
+
+/// 汎用のペーストボードの代わりに、テスト用のクリップボードを読み書きする NSTextView。
+/// コピー・カット・ペーストは、どれもこの三つを汎用のペーストボードを渡して呼ぶ。
+private final class TestPasteboardTextView: NSTextView {
+  private func redirected(_ pboard: NSPasteboard) -> NSPasteboard {
+    pboard == .general ? SystemServices.testing.pasteboard : pboard
+  }
+
+  override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType])
+    -> Bool
+  {
+    super.writeSelection(to: redirected(pboard), types: types)
+  }
+
+  override func readSelection(from pboard: NSPasteboard) -> Bool {
+    super.readSelection(from: redirected(pboard))
+  }
+
+  override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool
+  {
+    super.readSelection(from: redirected(pboard), type: type)
   }
 }

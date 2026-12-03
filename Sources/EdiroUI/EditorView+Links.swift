@@ -3,10 +3,6 @@ import EditorEngine
 import EditorMarkdown
 
 struct LinkState {
-  /// URL を開き、開けたかを返す。既定のブラウザで開き、テストでは差し替える。
-  var open: (URL) -> Bool = { NSWorkspace.shared.open($0) }
-  /// URL を作れなかったときや開けなかったときに鳴らす。テストでは差し替える。
-  var beep: () -> Void = { NSSound.beep() }
   /// URL の上で Cmd を押したまま、まだ離していない押下。ドラッグせずに離したら URL を開く。
   /// URL を作れなかった `url` トークンでは `url` が nil で、離したときに警告音を鳴らす。
   var pressed: (event: NSEvent, url: URL?, wasKey: Bool)?
