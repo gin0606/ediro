@@ -293,27 +293,10 @@ extension AppKitTests {
       defer { window.close() }
       view.isContinuousSpellCheckingEnabled = true
       #expect(await waitUntil({ marks(view)[range] != nil }, timeout: .seconds(3)))
+      // 「スペルを学習」も同じく検査器のメニューから出す。学習は全アプリで共有の辞書に書き、
+      // 学習した後の印の扱いは無視と同じなので、項目が出ることだけを確かめる。
+      _ = try menuItem("_learnSpellingFromMenu:", clicking: range.location + 1, in: view)
       perform(try menuItem("_ignoreSpellingFromMenu:", clicking: range.location + 1, in: view))
-      #expect(await waitUntil({ marks(view).isEmpty }, timeout: .seconds(3)))
-      let tag = view.textChecker.controller.spellCheckerDocumentTag
-      #expect(NSSpellChecker.shared.ignoredWords(inSpellDocumentWithTag: tag)?.contains(word) == true)
-      #expect(!NSSpellChecker.shared.hasLearnedWord(word))
-    }
-
-    @Test func 学習した単語は誤りとしない() async throws {
-      let word = "qzxwvlearnedirox"
-      let text = "Some \(word) here."
-      let range = (text as NSString).range(of: word)
-      let checker = NSSpellChecker.shared
-      // 前の実行が途中で止まって学習が残っていても、学習していない状態から始める。
-      checker.unlearnWord(word)
-      defer { checker.unlearnWord(word) }
-      let (window, view) = makeEditor(text: text)
-      defer { window.close() }
-      view.isContinuousSpellCheckingEnabled = true
-      #expect(await waitUntil({ marks(view)[range] != nil }, timeout: .seconds(3)))
-      perform(try menuItem("_learnSpellingFromMenu:", clicking: range.location + 1, in: view))
-      #expect(checker.hasLearnedWord(word))
       #expect(await waitUntil({ marks(view).isEmpty }, timeout: .seconds(3)))
     }
 

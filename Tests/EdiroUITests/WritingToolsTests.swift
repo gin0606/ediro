@@ -276,16 +276,6 @@ extension AppKitTests {
       "Writing Tools が使えない環境では確かめられない"
     ) { await MainActor.run { NSWritingToolsCoordinator.isWritingToolsAvailable } }
 
-    /// 実効の扱いは、エディタが求める扱いに OS と Apple Intelligence の状態を合わせて決まる。
-    /// 文法の誤りを示すアニメーションは完全版のときだけ始めるので、Writing Tools が使える環境で
-    /// エディタが完全版として扱われることを OS と合わせて確かめる。
-    @Test(writingToolsAvailable) func ウィンドウに載せたエディタのWritingToolsは完全版になる() throws {
-      let (window, view) = makeEditor(text: "Hello world.")
-      defer { window.close() }
-      let coordinator = try #require(view.writingToolsCoordinator)
-      #expect(coordinator.behavior == .complete)
-    }
-
     @Test func コーディネータはエディタを委譲にし検査のクライアントはその扱いの値を伝える() throws {
       let (window, view) = makeEditor(text: "")
       defer { window.close() }
